@@ -130,9 +130,10 @@ SQL inside CATCH, keeping the unsupported function out of Fabric's static code.
 
 See [Behavior changes](CHANGES.md#shared-installer-for-sql-server-and-fabric) for
 permission, transaction and validation limitations.
-The current installer and 49-group framework suite passed in a user-reported Fabric
-Warehouse run after the scope-test compilation fix. This confirms that reported run,
-not every optional package or every Warehouse execution context.
+Before the additional assertions, the installer and 49-group framework suite passed
+in a user-reported Fabric Warehouse run after the scope-test compilation fix.
+This confirms that earlier reported run, not the new assertions, every optional
+package or every Warehouse execution context.
 Current native release checks run on SQL Server, not Fabric. In particular,
 the scalar `FOR JSON` data-capture paths have a documented Warehouse restriction;
 see [Comparing two SELECT statements](#comparing-two-select-statements).
@@ -236,8 +237,10 @@ Run the complete local test group with one command:
 ```
 
 Requires PowerShell, `sqlcmd`, Windows authentication and SQL Server 2022+ permission
-to create a database. The harness creates a uniquely named database and drops only that
-database in `finally`, including on failure. It never reuses an existing database.
+to create databases. The harness temporarily owns two uniquely named databases:
+the primary regression database and a Japanese-collation assertion database.
+The latter is dropped after its checks; the primary is dropped in `finally`.
+Failure cleanup removes only databases the harness created, never existing databases.
 Large dimension-limit cases can take several minutes.
 
 The check includes installation/uninstallation, all SQL regression suites, runner
@@ -247,20 +250,40 @@ Native packaging checks cover repeated installation, legacy retirement, unrelate
 registrations and the shared test's schema comparison.
 Test groups overlap; their counts must not be added into a coverage percentage.
 
+Add `-ObjectCoverage` to the command to require execution of every installed `test`
+function and procedure. SQL Server Extended Events records module starts for the
+33 framework objects (nine functions and twenty-four procedures), filtered to the
+owned database and object IDs, without collecting SQL statement text.
+The report lists objects and counts; missing objects, event loss or truncation fail
+the check. Histogram collisions can underreport objects and also fail the check.
+This option requires `ALTER ANY EVENT SESSION` and `VIEW SERVER PERFORMANCE STATE`.
+It disables scalar UDF inlining only in the owned measurement database and restores
+its setting before mutation checks. The repository has no checked-in CI or
+line/branch coverage configuration; this is **object-execution coverage**, not proof
+of every line or branch being tested.
+
 Additional focused checks:
 
 | Harness | Checks |
 |---|---|
-| [assertion-tests.sql](tests/regression/assertion-tests.sql) | 62 independent cases: result values/counts/order, missing versus NULL properties, long results, query errors, schema signatures/types/lengths/scales, blank arguments and probe cleanup. |
+| [api-tests.sql](tests/regression/api-tests.sql) | API signatures, named calls, registration behavior and seven independent equality-alias cases covering numeric values, NULLs, mismatches, JSON property order and array order. |
+| [assertion-tests.sql](tests/regression/assertion-tests.sql) | 141 independent cases: result/schema contracts, not-equals, LIKE boundaries/previews/context, qualified and fullwidth object names, empty tables, duplicate-aware table equality, code pages, binary length, time-zone offsets, long/wide values, unsupported objects/types and fixture/probe cleanup. |
 | [logger-tests.ps1](tests/regression/logger-tests.ps1) | 13 exact InfoMessage/PRINT checks: formatting, NULL/empty data, literal `%`, inline boundaries, long chunks, trailing spaces, Unicode and metadata tails. |
 | [installation-tests.ps1](tests/regression/installation-tests.ps1) | Rejected install/uninstall calls with XACT_ABORT OFF/ON, with and without outer CATCH; legacy retirement; repeated uninstall preserving user objects and both registry multisets. Run before optional installation. |
 | [select-star-package-tests.ps1](tests/regression/select-star-package-tests.ps1) | Definition-only installation, repeatable runner registration, unrelated registration preservation and native schema match/mismatch checks. Fabric operators are not executed. |
 
+The release harness also runs the assertion pack in a separate owned database with
+width-insensitive Japanese collation, ensuring permanent fullwidth-hash names are
+not mistaken for temporary tables even when the server default is width-sensitive.
+
 `-MutationChecks` also replaces each of `assert_resultset_equals`, `get_query_schema`,
-`assert_schema_signature`, `assert_query_schemas_equal` and `log` with a signature-preserving `RETURN`
-inside the owned database. Each must be detected by its tests. The original definitions
-are restored and rechecked. This is five selected mutation controls, **not** measured
-line/branch coverage or a comprehensive mutation score.
+`assert_schema_signature`, `assert_query_schemas_equal`, `log`, the six additional
+tSQLt-style assertions and their `get_table_info` resolver with a signature-preserving `RETURN`
+inside the owned database. Each must be detected by its tests. Failed assertion runs
+are checked for fixture cleanup in the same session before their errors are rethrown.
+Original definitions are restored and rechecked. A constant-true `is_equals` mutation
+must also be detected by the API tests. These are thirteen selected mutation controls,
+**not** measured line/branch coverage or a comprehensive mutation score.
 
 ### Package selection
 
@@ -951,6 +974,12 @@ tests; no compatibility alias remains.
 | Helper                                           | Purpose                                                        | Example                                                               |
 | ------------------------------------------------ | -------------------------------------------------------------- | --------------------------------------------------------------------- |
 | `test.assert_equals @message, @expected, @actual` | smart equality through is_equal | `EXEC test.assert_equals N'Should be 42', N'42', @val;` |
+| `test.assert_not_equals @message, @expected, @actual` | Inverse of the same equality rules | `EXEC test.assert_not_equals N'Different', 1, 2;` |
+| `test.assert_like @message, @expected_pattern, @actual` | SQL LIKE, with two NULLs matching | `EXEC test.assert_like N'Prefix', N'Customer%', N'Customer 42';` |
+| `test.assert_object_exists @message, @object_name` | Require a visible object | `EXEC test.assert_object_exists N'Installed', N'test.run';` |
+| `test.assert_object_does_not_exist @message, @object_name` | Require absent object metadata | `EXEC test.assert_object_does_not_exist N'Cleaned', N'#fixture';` |
+| `test.assert_empty_table @message, @table_name` | Require an existing table/view with no rows | `EXEC test.assert_empty_table N'No rejects', N'dbo.rejected_rows';` |
+| `test.assert_equals_table @message, @expected_table, @actual_table` | Unordered rows with matching column names/order/types and duplicate counts | `EXEC test.assert_equals_table N'Rows', N'#expected', N'#actual';` |
 | `test.assert_float_equals @message, @expected, @actual, @tolerance` | FLOAT equality through is_float_equal | `EXEC test.assert_float_equals N'Deviation', @expected, @actual, 1E-12;` |
 | `test.assert_resultset_equals @message, @expected_query, @actual_query` | Compare two SELECT results; stored procedure | `EXEC test.assert_resultset_equals N'Rows', N'SELECT 1 AS id', N'SELECT 1 AS id';` |
 | `test.assert_query_schemas_equal @message, @expected_query, @actual_query` | Compare ordered output column names and types | `EXEC test.assert_query_schemas_equal N'Schema', N'SELECT 1 AS id', N'SELECT 99 AS id';` |

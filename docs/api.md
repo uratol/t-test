@@ -1,6 +1,6 @@
 # API reference
 
-The API installed by `install.sql`: nine scalar functions, seventeen stored procedures
+The API installed by `install.sql`: nine scalar functions, twenty-four stored procedures
 and two discovery views. See [README](../README.md) for installation and platform notes.
 
 Call scalar functions with `SET` or `SELECT`, procedures with `EXEC`, and the views
@@ -23,11 +23,76 @@ installer replaces the old assertion functions and refreshes shipped tests.
 
 ## Table of contents
 
+- [Assertions](#assertions)
+  - [test.assert_equals](#testassert_equals): Compare scalar values or ordered JSON results.
+  - [test.assert_not_equals](#testassert_not_equals):
+    Require different values under the same equality rules.
+  - [test.assert_like](#testassert_like): Require a SQL LIKE pattern match.
+  - [test.assert_object_exists](#testassert_object_exists): Require a visible database object.
+  - [test.assert_object_does_not_exist](#testassert_object_does_not_exist):
+    Require absent object metadata.
+  - [test.assert_empty_table](#testassert_empty_table):
+    Require an existing user table or view with no rows.
+  - [test.assert_equals_table](#testassert_equals_table):
+    Compare matching columns and unordered rows, including duplicates.
+  - [test.assert_float_equals](#testassert_float_equals):
+    Compare FLOAT values with an absolute tolerance.
+  - [test.assert_null](#testassert_null): Require SQL NULL.
+  - [test.assert_not_null](#testassert_not_null): Require a non-NULL value.
+  - [test.assert_error](#testassert_error):
+    Check a caught error's number, message pattern and state.
+  - [test.assert_resultset_equals](#testassert_resultset_equals):
+    Execute and compare two ordered SELECT results.
+  - [test.assert_query_schemas_equal](#testassert_query_schemas_equal):
+    Compare two queries' column names, order and types.
+  - [test.assert_schema_signature](#testassert_schema_signature):
+    Compare a query with an explicit column/type signature.
+- [Comparison predicates](#comparison-predicates)
+  - [test.is_equal](#testis_equal): Return whether two values compare equal.
+  - [test.is_equals](#testis_equals): Delegate to is_equal as a compatibility alias.
+  - [test.is_float_equal](#testis_float_equal):
+    Return whether FLOAT values are within an absolute tolerance.
+  - [test.is_null](#testis_null): Return whether a value is NULL.
+  - [test.is_not_null](#testis_not_null): Return whether a value is not NULL.
+  - [test.is_json_equal](#testis_json_equal): Return whether shallow, ordered JSON values match.
+- **Test definition and registration**
+  - [test.vector](#testvector): Register one complete SQL argument list for a test case.
+  - [test.dimension](#testdimension):
+    Register one independent parameter domain for Cartesian test cases.
+  - [test.set_registration_scope](#testset_registration_scope):
+    Select global or session registration storage.
+  - [test.clear_registrations](#testclear_registrations):
+    Delete matching vectors and dimensions from the selected store.
+- **Failure and error helpers**
+  - [test.fail](#testfail): Raise an assertion failure from a scalar expression.
+  - [test.fail_no_error](#testfail_no_error): Fail when an operation expected to throw succeeds.
+  - [test.throw_error](#testthrow_error):
+    Raise a low-level conversion error from a scalar expression.
+  - [test.throw](#testthrow): Raise a configurable native error with optional procedure context.
+- [Other APIs](#other-apis)
+  - [test.format_message](#testformat_message): Replace up to four message placeholders.
+  - [test.get_query_schema](#testget_query_schema):
+    Return a SELECT's canonical column/type signature.
+  - [test.run](#testrun): Discover, filter and execute tests.
+  - [test.log](#testlog): Write a formatted log message.
+  - [test.test](#testtest): Discover test procedures in the default tests schema.
+  - [test.test_procedures](#testtest_procedures):
+    Discover procedures and parsed naming metadata across all containers.
+
+
+## API overview
+
 **[Assertions](#assertions)**
 
 | API | Type | Purpose |
 | --- | --- | --- |
 | [test.assert_equals](#testassert_equals) | Procedure | Compare scalar values or ordered JSON results. |
+| [test.assert_not_equals](#testassert_not_equals) | Procedure | Require different values using the same equality rules. |
+| [test.assert_like](#testassert_like) | Procedure | Require a SQL LIKE pattern match. |
+| [test.assert_object_exists](#testassert_object_exists) | Procedure | Require a visible database object. |
+| [test.assert_object_does_not_exist](#testassert_object_does_not_exist) | Procedure | Require that an object is absent from visible metadata. |
+| [test.assert_empty_table](#testassert_empty_table) | Procedure | Require a table or view with no rows. |
+| [test.assert_equals_table](#testassert_equals_table) | Procedure | Compare unordered table rows, including duplicate counts. |
 | [test.assert_float_equals](#testassert_float_equals) | Procedure | Compare FLOAT values with an absolute tolerance. |
 | [test.assert_null](#testassert_null) | Procedure | Require SQL NULL. |
 | [test.assert_not_null](#testassert_not_null) | Procedure | Require a non-NULL value. |
@@ -47,22 +112,32 @@ installer replaces the old assertion functions and refreshes shipped tests.
 | [test.is_not_null](#testis_not_null) | Function | Return whether a value is not NULL. |
 | [test.is_json_equal](#testis_json_equal) | Function | Return whether shallow, ordered JSON values match. |
 
+**Test definition and registration**
+
+| API | Type | Purpose |
+| --- | --- | --- |
+| [test.vector](#testvector) | Procedure | Append one SQL argument list for a discovered test. |
+| [test.dimension](#testdimension) | Procedure | Register a JSON array of values for one test parameter. |
+| [test.set_registration_scope](#testset_registration_scope) | Procedure | Select global or session registration storage on this connection. |
+| [test.clear_registrations](#testclear_registrations) | Procedure | Delete vectors and dimensions from the selected store. |
+
+**Failure and error helpers**
+
+| API | Type | Purpose |
+| --- | --- | --- |
+| [test.fail](#testfail) | Function | Raise an assertion failure. |
+| [test.fail_no_error](#testfail_no_error) | Procedure | Fail when an expected exception did not occur. |
+| [test.throw_error](#testthrow_error) | Function | Raise a low-level error from a scalar function. |
+| [test.throw](#testthrow) | Procedure | Raise error 70000 with optional procedure context. |
+
 **[Other APIs](#other-apis)**
 
 | API | Type | Purpose |
 | --- | --- | --- |
 | [test.format_message](#testformat_message) | Function | Replace up to four message placeholders. |
 | [test.get_query_schema](#testget_query_schema) | Procedure | Return a SELECT's canonical column/type signature. |
-| [test.fail](#testfail) | Function | Raise an assertion failure. |
-| [test.fail_no_error](#testfail_no_error) | Procedure | Fail when an expected exception did not occur. |
-| [test.throw_error](#testthrow_error) | Function | Raise a low-level error from a scalar function. |
 | [test.run](#testrun) | Procedure | Discover, filter and execute tests. |
-| [test.set_registration_scope](#testset_registration_scope) | Procedure | Select global or session registration storage on this connection. |
-| [test.vector](#testvector) | Procedure | Append one SQL argument list for a discovered test. |
-| [test.dimension](#testdimension) | Procedure | Register a JSON array of values for one test parameter. |
-| [test.clear_registrations](#testclear_registrations) | Procedure | Delete vectors and dimensions from the selected store. |
 | [test.log](#testlog) | Procedure | Write a formatted log message. |
-| [test.throw](#testthrow) | Procedure | Raise error 70000 with optional procedure context. |
 | [test.test](#testtest) | View | List test procedures and parsed naming metadata. |
 | [test.test_procedures](#testtest_procedures) | View | Discover procedures across all containers. |
 
@@ -99,6 +174,102 @@ For FLOAT inputs, implicit text conversion can lose precision. Prefer
 `test.assert_float_equals`, with zero tolerance when exact equality is required.
 For decimal values, the numeric-string shortcut accepts only lossless conversions;
 see [is_equal limits](#testis_equal) before choosing this assertion.
+
+### test.assert_not_equals
+
+The inverse of `assert_equals`, using the same `is_equal` rules. Equal values,
+including two NULLs or numerically equivalent strings, fail. A single NULL and a
+non-NULL value differ. This is not byte-exact inequality.
+
+```sql
+EXEC test.assert_not_equals N'Values must differ', 1, 2;
+EXEC test.assert_not_equals N'NULL differs from a value', NULL, 1;
+```
+
+### test.assert_like
+
+Accepts `@message`, `@expected_pattern` and `@actual`, all `nvarchar(max)`.
+Uses SQL LIKE and its collation rules; `%`, `_` and bracket patterns are supported.
+Two NULLs match; one NULL fails. Patterns exceeding 8000 bytes fail rather than
+being truncated. Use `[%]`, `[_]` and `[[]` for literal wildcard characters.
+Mismatch messages include both values' byte lengths and Unicode-safe head/tail
+previews. Failure diagnostics limit caller context to 200 characters.
+
+```sql
+EXEC test.assert_like N'Expected prefix', N'Customer%', N'Customer 42';
+EXEC test.assert_like N'Literal underscore', N'customer[_]id', N'customer_id';
+```
+
+### test.assert_object_exists
+
+Accepts `@message nvarchar(max)` and `@object_name nvarchar(776)`. Checks
+`OBJECT_ID`, so tables, views, procedures and other supported objects can be
+checked. It does not check schemas, permissions or an object's type.
+NULL/empty/missing names fail. Use a qualified name for persistent objects.
+
+```sql
+EXEC test.assert_object_exists N'Runner installed', N'test.run';
+```
+
+### test.assert_object_does_not_exist
+
+Same arguments as `assert_object_exists`, but requires absent metadata.
+NULL/empty names and names that PARSENAME cannot parse fail. Both object assertions can check a caller's temporary table
+using `#name` or `[#name]`. Metadata visibility applies: an object hidden by
+permissions can appear absent; this is not a permission assertion.
+
+```sql
+EXEC test.assert_object_does_not_exist N'Fixture removed', N'#customer_fixture';
+```
+
+### test.assert_empty_table
+
+Accepts `@message nvarchar(max)` and `@table_name nvarchar(776)`. Checks for
+any row with EXISTS, without reading or comparing individual values. A missing
+table/view fails; an existing empty one passes.
+
+```sql
+EXEC test.assert_empty_table N'No rejected rows', N'dbo.rejected_rows';
+```
+
+### test.assert_equals_table
+
+Accepts `@message nvarchar(max)`, `@expected_table nvarchar(776)` and
+`@actual_table nvarchar(776)`. Requires matching visible column names, order and
+base types (including lengths/precision/scale), then compares rows as a multiset.
+Row order is ignored, but missing rows, changed values and different duplicate
+counts fail. Two NULL values group together. Empty tables still need matching
+columns. Nullability and collation metadata are not compared.
+
+```sql
+EXEC test.assert_equals_table N'Customer rows', N'#expected', N'#actual';
+```
+
+Both table assertions accept user tables and user-defined views in the current
+database (one-part or schema-qualified names), and caller-created `#temp` tables
+on SQL Server. Fabric requires persistent user tables/views: temporary inputs are
+rejected before accessing unsupported tempdb metadata. Cross-database names,
+system views, synonyms and SQL query strings are not accepted. The internal `get_table_info`
+resolves visible objects and quotes catalog identifiers; assertions create no
+objects and modify no input data. Query/permission errors propagate.
+
+Equality groups every projected column with COUNT_BIG and compares both directions;
+it does not use hashes or scalar FOR JSON. Character values use DATABASE_DEFAULT
+collation and SQL padding rules, not byte equality. Non-Unicode text is converted
+to Unicode first to preserve characters across code pages. Variable-length binary
+values include their byte length, and datetimeoffset values include their offset:
+an extra trailing zero byte or a different offset does not compare equal.
+Character and fixed binary grouping keys use lossless MAX conversions to avoid
+oversized fixed-width worktables. Other SQL engine grouping limits still apply.
+Numeric, temporal, GUID,
+binary and character columns are supported, including
+MAX character/binary values. sql_variant, XML, text/ntext/image, rowversion, spatial and CLR
+columns are rejected, even when empty. `assert_empty_table` has no column-type
+restriction.
+
+This is a tSQLt-style contract, not a drop-in API: T-TEST keeps the message first
+and provides a mismatch summary, not a tSQLt row-difference grid.
+Native SQL Server validation does not verify the Fabric data path.
 
 ### test.assert_float_equals
 

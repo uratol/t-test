@@ -344,6 +344,8 @@ IF EXISTS (
         N'throw', N'fail_no_error', N'assert_equals', N'assert_float_equals',
         N'assert_null', N'assert_not_null', N'assert_error', N'assert_resultset_equals',
         N'get_query_schema', N'assert_schema_signature', N'assert_query_schemas_equal', N'log',
+        N'assert_not_equals', N'assert_like', N'assert_object_exists', N'assert_object_does_not_exist',
+        N'assert_empty_table', N'assert_equals_table', N'get_table_info',
         N'set_registration_scope', N'vector', N'dimension', N'clear_registrations', N'run',
         N'throw_error', N'fail', N'format_message', N'is_json_equal', N'is_equal',
         N'is_equals', N'is_float_equal', N'is_null', N'is_not_null', N'test_procedures', N'test',

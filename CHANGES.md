@@ -2,7 +2,7 @@
 
 This describes the JSON, error-helper and runner changes in `install.sql`.
 It separates compatibility changes from bug fixes.
-Current deployment has nine scalar functions, seventeen framework procedures, two
+Current deployment has nine scalar functions, twenty-four framework procedures, two
 discovery views and
 seventeen basic test procedures. Basic verification expects 25 cases with default
 registrations: fifteen static calls, four POWER vectors and six REPLICATE combinations.
@@ -23,12 +23,59 @@ schema match/mismatch behavior and global vector selection, not Fabric's SELECT-
 Each vector is declared with `EXEC test.vector`, not a direct registry-table insert.
 `QUOTED_IDENTIFIER OFF` permits a double-quoted SQL argument list; apostrophes inside
 argument values are doubled. `QUOTED_IDENTIFIER ON` is restored after registration.
-The current installer and 49-group framework suite passed in a user-reported Fabric
-Warehouse run after the scope-test compilation fix. The full local SQL Server release
-check also passed, including all five mutation controls. This is not comprehensive
+Before the additional assertions below, the installer and 49-group framework suite
+passed in a user-reported Fabric Warehouse run after the scope-test compilation fix.
+That version's full local SQL Server release check also passed, including all five
+mutation controls. This is not comprehensive
 Fabric validation of every optional package or an instrumented coverage percentage.
 An earlier user-reported Fabric run covered 43 groups, zero failures and five inherited
 bugs; that historical result predates the current fixes.
+
+## Additional tSQLt-style assertions
+
+Adds `assert_not_equals`, `assert_like`, `assert_object_exists`,
+`assert_object_does_not_exist`, `assert_empty_table` and `assert_equals_table`.
+All are EXEC procedures with the existing message-first convention and assertion
+error 70001. Not-equals reuses `is_equal`. LIKE supports SQL wildcards, treats two
+NULLs as matching and rejects patterns exceeding 8000 bytes.
+
+The two table assertions share the internal `get_table_info` resolver. They
+accept current-database user tables/views and SQL Server caller-created temporary tables, without
+creating or changing input objects. Equality compares matching ordered column
+names/types and unordered rows, including duplicate counts, with GROUP BY,
+COUNT_BIG and bidirectional EXCEPT. No hashes or scalar FOR JSON capture are
+used. Nullability/collation metadata is ignored; text values use database collation
+and SQL padding. Unsupported non-groupable types are rejected explicitly.
+
+Table comparisons preserve characters across code pages, distinguish variable-length
+binary values with extra trailing zero bytes and compare datetimeoffset offsets as
+well as UTC instants. Object checks retain explicit database/server qualifiers.
+Fabric temporary inputs are rejected before accessing tempdb metadata.
+sql_variant and system views are not supported.
+Fixed binary/character grouping uses lossless MAX keys to avoid oversized fixed-width
+worktables. The regression script rejects implicit transactions before creating fixtures.
+Temporary-name detection checks the ASCII code point, so width-insensitive collations
+cannot misclassify permanent fullwidth-hash names. LIKE failures include bounded
+Unicode-safe value previews and byte lengths rather than losing the actual value.
+Native assertion regressions now cover 141 cases and twelve selected RETURN-only
+mutation controls. The existing seventeen basic procedures and package execution
+counts remain unchanged. These additions are not a drop-in tSQLt API and have not
+been executed against Fabric Warehouse.
+
+## SQL Server object coverage
+
+The local release harness adds optional `-ObjectCoverage`: database/object-filtered
+Extended Events verifies execution of all nine framework functions and twenty-four
+procedures, including internal helpers. Missing events or objects fail the check;
+histogram collisions can cause underreporting, not a false completeness result.
+Scalar UDF inlining is disabled only for measurement in the owned database.
+Statement text is not collected, and the owned event session is removed on failure
+as well as success. No framework API or implementation changes are required.
+
+Equality-alias regressions now check seven independent input/expected pairs,
+including NULLs, mismatches and JSON ordering. A constant-true alias mutation adds
+a thirteenth selected mutation control. Object execution is not measured line/branch
+coverage or Fabric validation.
 
 ## API naming cleanup
 

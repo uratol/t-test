@@ -114,6 +114,13 @@ BEGIN TRY
 	DROP PROCEDURE IF EXISTS [test].[assert_schema_equals];
 	DROP PROCEDURE IF EXISTS [test].[assert_schema];
 	DROP PROCEDURE IF EXISTS [test].[get_query_schema];
+	DROP PROCEDURE IF EXISTS [test].[assert_not_equals];
+	DROP PROCEDURE IF EXISTS [test].[assert_like];
+	DROP PROCEDURE IF EXISTS [test].[assert_object_exists];
+	DROP PROCEDURE IF EXISTS [test].[assert_object_does_not_exist];
+	DROP PROCEDURE IF EXISTS [test].[assert_empty_table];
+	DROP PROCEDURE IF EXISTS [test].[assert_equals_table];
+	DROP PROCEDURE IF EXISTS [test].[get_table_info];
 	DROP PROCEDURE IF EXISTS [test].[assert_query_equals];
 	IF OBJECT_ID(N'[test].[assert_equals]', N'P') IS NOT NULL
 		DROP PROCEDURE [test].[assert_equals];

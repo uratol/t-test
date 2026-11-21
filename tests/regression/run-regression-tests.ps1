@@ -1,14 +1,21 @@
-# SQL Server 2022+ local release check. Creates and drops only its own fresh database.
+# SQL Server 2022+ local release check. Creates and drops only its two fresh owned databases.
 # Requires sqlcmd, Windows authentication, and permission to create a database.
+# Optional object coverage also requires event-session and server performance-state permissions.
 param(
     [Parameter(Mandatory)] [string] $Server,
-    [switch] $MutationChecks
+    [switch] $MutationChecks,
+    [switch] $ObjectCoverage
 )
 $ErrorActionPreference = 'Stop'
 $database = 'ttest_regression_' + [guid]::NewGuid().ToString('N')
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $owned = $false
+$collationDatabase = $database + '_width'
+$collationOwned = $false
 $moduleConnection = $null
+$coverageSession = 'ttest_coverage_' + [guid]::NewGuid().ToString('N')
+$coverageOwned = $false
+$inliningWasOn = $false
 
 function Invoke-RegressionSql(
     [string] $Sql,
@@ -72,6 +79,42 @@ CREATE DATABASE [$database];
     $null = Invoke-RegressionSql (Get-Content -Raw (Join-Path $repo 'install.sql')) 'Installation and tests complete\.'
     & (Join-Path $PSScriptRoot 'installation-tests.ps1') -Server $Server -Database $database
 
+    if ($ObjectCoverage) {
+        $null = Invoke-RegressionSql @"
+IF HAS_PERMS_BY_NAME(NULL, NULL, 'ALTER ANY EVENT SESSION') IS DISTINCT FROM 1
+    OR HAS_PERMS_BY_NAME(NULL, NULL, 'VIEW SERVER PERFORMANCE STATE') IS DISTINCT FROM 1
+    THROW 51090, 'Object coverage requires event-session and server performance-state permissions.', 1;
+IF EXISTS (SELECT 1 FROM sys.server_event_sessions WHERE name = N'$coverageSession')
+    THROW 51090, 'Refusing to reuse an existing coverage event session.', 1;
+DECLARE @objects nvarchar(max);
+SELECT @objects = STRING_AGG(CONVERT(nvarchar(max),
+    N'object_id = (' + CONVERT(nvarchar(10), object_id) + N')'), N' OR ')
+FROM sys.objects WHERE schema_id = SCHEMA_ID(N'test') AND type IN ('FN', 'P');
+IF @objects IS NULL THROW 51090, 'No framework functions/procedures to measure.', 1;
+DECLARE @create nvarchar(max) = N'CREATE EVENT SESSION [$coverageSession] ON SERVER
+ADD EVENT sqlserver.module_start (
+    SET collect_statement = (0)
+    WHERE (source_database_id = (' + CONVERT(nvarchar(10), DB_ID()) + N') AND (' + @objects + N')))
+ADD TARGET package0.histogram (
+    SET filtering_event_name = N''sqlserver.module_start'',
+        source_type = (0), source = N''object_id'', slots = (16384))
+WITH (MAX_MEMORY = 4096 KB, MAX_DISPATCH_LATENCY = 1 SECONDS, STARTUP_STATE = OFF);';
+EXEC sys.sp_executesql @create;
+"@
+        $coverageOwned = $true
+        Write-Output "Created database-filtered coverage session: $coverageSession"
+        $settings = Invoke-RegressionSql @"
+IF EXISTS (SELECT 1 FROM sys.database_scoped_configurations
+    WHERE name = N'TSQL_SCALAR_UDF_INLINING' AND value = 1)
+    PRINT 'UDF_INLINING: ON';
+ELSE PRINT 'UDF_INLINING: OFF';
+-- Inlined scalar functions do not emit module_start events.
+ALTER DATABASE SCOPED CONFIGURATION SET TSQL_SCALAR_UDF_INLINING = OFF;
+ALTER EVENT SESSION [$coverageSession] ON SERVER STATE = START;
+"@ 'UDF_INLINING: (ON|OFF)'
+        $inliningWasOn = $settings -match 'UDF_INLINING: ON'
+    }
+
     foreach ($path in @(
         'tests\regression\install-framework-coverage-tests.sql',
         'tests\samples\catalog\install-compare-resultset-tests.sql',
@@ -87,8 +130,22 @@ CREATE DATABASE [$database];
     Write-Output 'PASS: API signatures, named arguments and compatibility alias.'
 
     $assertions = Get-Content -Raw (Join-Path $PSScriptRoot 'assertion-tests.sql')
-    $null = Invoke-RegressionSql $assertions 'ASSERTION_PASS: 62 cases'
-    Write-Output 'PASS: 62 assertion contracts and probe cleanup.'
+    $null = Invoke-RegressionSql $assertions 'ASSERTION_PASS: 141 cases'
+    Write-Output 'PASS: 141 assertion contracts and probe cleanup.'
+    $null = Invoke-RegressionSql -TargetDatabase master -Sql @"
+IF DB_ID(N'$collationDatabase') IS NOT NULL
+    THROW 51090, 'Refusing to reuse the width-collation database.', 1;
+CREATE DATABASE [$collationDatabase] COLLATE Japanese_XJIS_100_CI_AS;
+"@
+    $collationOwned = $true
+    Write-Output "Created width-collation database: $collationDatabase"
+    $null = Invoke-RegressionSql -TargetDatabase $collationDatabase `
+        -Sql (Get-Content -Raw (Join-Path $repo 'install.sql')) -Expected 'Installation and tests complete\.'
+    $null = Invoke-RegressionSql -TargetDatabase $collationDatabase -Sql $assertions -Expected 'ASSERTION_PASS: 141 cases'
+    $null = Invoke-RegressionSql -TargetDatabase master -Sql "DROP DATABASE [$collationDatabase];"
+    $collationOwned = $false
+    Write-Output "Dropped width-collation database: $collationDatabase"
+    Write-Output 'PASS: 141 assertion contracts under width-insensitive Japanese collation.'
     & (Join-Path $PSScriptRoot 'logger-tests.ps1') -Server $Server -Database $database
     $null = Invoke-RegressionSql (Get-Content -Raw (Join-Path $PSScriptRoot 'run-framework-coverage-tests.sql')) `
         'PASSED\s+49\s+0\s+0' -DuplicateErrors
@@ -106,6 +163,55 @@ CREATE DATABASE [$database];
         '72 procedures selected\. Planned cases: 80, executed cases: 80\. Succeded: 80, failed: 0, errors: 0'
     Write-Output 'PASS: catalog/STDEV samples and all 72 bundled procedures / 80 cases.'
 
+    if ($ObjectCoverage) {
+        $coverage = Invoke-RegressionSql @"
+SET QUOTED_IDENTIFIER ON;
+SET NOCOUNT ON;
+DECLARE @histogram xml, @missing nvarchar(max), @total int, @executed int;
+SELECT @histogram = CONVERT(xml, target.target_data)
+FROM sys.dm_xe_sessions session
+JOIN sys.dm_xe_session_targets target ON target.event_session_address = session.address
+WHERE session.name = N'$coverageSession' AND target.target_name = N'histogram';
+IF @histogram IS NULL
+    THROW 51091, 'The coverage histogram was not collected.', 1;
+IF EXISTS (SELECT 1 FROM sys.dm_xe_sessions WHERE name = N'$coverageSession'
+    AND (dropped_event_count > 0 OR dropped_buffer_count > 0))
+    THROW 51091, 'Coverage events were lost; the measurement is incomplete.', 1;
+IF @histogram.value('(/HistogramTarget/@truncated)[1]', 'int') <> 0
+    THROW 51091, 'The coverage histogram was truncated.', 1;
+
+DECLARE @coverage TABLE (name nvarchar(517), type char(2), calls bigint);
+INSERT @coverage
+SELECT QUOTENAME(SCHEMA_NAME(module.schema_id)) + N'.' + QUOTENAME(module.name),
+    module.type, COALESCE(hit.calls, 0)
+FROM sys.objects module
+LEFT JOIN (
+    SELECT slot.value('(value/text())[1]', 'int') AS object_id,
+        slot.value('@count', 'bigint') AS calls
+    FROM @histogram.nodes('/HistogramTarget/Slot') slots(slot)
+) hit ON hit.object_id = module.object_id
+WHERE module.schema_id = SCHEMA_ID(N'test') AND module.type IN ('FN', 'P');
+
+SELECT name, type, calls FROM @coverage ORDER BY type, name;
+SELECT @total = COUNT(*), @executed = SUM(CASE WHEN calls > 0 THEN 1 ELSE 0 END),
+    @missing = STRING_AGG(CASE WHEN calls = 0 THEN name END, N', ')
+FROM @coverage;
+PRINT CONCAT(N'FRAMEWORK_OBJECT_COVERAGE: ', @executed, N'/', @total,
+    N' functions/procedures executed; not line/branch coverage.');
+IF @missing IS NOT NULL
+BEGIN
+    SET @missing = N'Framework objects not observed (including possible histogram collisions): ' + @missing;
+    THROW 51091, @missing, 1;
+END;
+"@ 'FRAMEWORK_OBJECT_COVERAGE: 33/33'
+        Write-Output $coverage
+        $null = Invoke-RegressionSql -TargetDatabase master -Sql "DROP EVENT SESSION [$coverageSession] ON SERVER;"
+        $coverageOwned = $false
+        Write-Output "Dropped coverage session: $coverageSession"
+        $setting = if ($inliningWasOn) { 'ON' } else { 'OFF' }
+        $null = Invoke-RegressionSql "ALTER DATABASE SCOPED CONFIGURATION SET TSQL_SCALAR_UDF_INLINING = $setting;"
+    }
+
     if ($MutationChecks) {
         $builder = [System.Data.SqlClient.SqlConnectionStringBuilder]::new()
         $builder['Data Source'] = $Server
@@ -116,16 +222,38 @@ CREATE DATABASE [$database];
         $builder['Connect Timeout'] = 10
         $moduleConnection = [System.Data.SqlClient.SqlConnection]::new($builder.ConnectionString)
         $moduleConnection.Open()
+        $fixtureChecks = [regex]::Matches($assertions, '(?i)\bCREATE (?:TABLE|VIEW)\s+(#[A-Za-z0-9_]+|test\.[A-Za-z0-9_]+)') |
+            ForEach-Object {
+                $name = $_.Groups[1].Value
+                if ($name.StartsWith('#')) { $name = "tempdb..$name" }
+                "OBJECT_ID(N'$name') IS NOT NULL"
+            }
+        $fixtureChecks += 'OBJECT_ID(@width_qualified) IS NOT NULL'
+        if (-not $fixtureChecks) { throw 'Assertion mutation cleanup checks have no fixtures.' }
+        $mutationAssertions = @"
+BEGIN TRY
+$assertions
+END TRY
+BEGIN CATCH
+    IF $($fixtureChecks -join "`n        OR ")
+        THROW 51091, 'Assertion mutation leaked a fixture in the same session.', 1;
+    THROW;
+END CATCH;
+"@
         foreach ($target in @(
             'test.assert_resultset_equals', 'test.get_query_schema',
-            'test.assert_schema_signature', 'test.assert_query_schemas_equal', 'test.log'
+            'test.assert_schema_signature', 'test.assert_query_schemas_equal', 'test.log',
+            'test.assert_not_equals', 'test.assert_like', 'test.assert_object_exists',
+            'test.assert_object_does_not_exist', 'test.assert_empty_table', 'test.assert_equals_table',
+            'test.get_table_info', 'test.is_equals'
         )) {
             $original = Read-Module $target
             $body = [regex]::Match($original, '(?im)^[ \t]*AS[ \t]*\r?$')
             if (-not $original.StartsWith('ALTER') -or -not $body.Success) {
                 throw "Cannot safely locate procedure signature/body: $target"
             }
-            $mutant = $original.Substring(0, $body.Index) + "AS`nRETURN;"
+            $mutantBody = if ($target -eq 'test.is_equals') { "BEGIN RETURN 1; END;" } else { 'RETURN;' }
+            $mutant = $original.Substring(0, $body.Index) + "AS`n$mutantBody"
             try {
                 Write-Module $mutant
                 if (-not [string]::Equals((Read-Module $target), $mutant, [StringComparison]::Ordinal)) {
@@ -135,12 +263,14 @@ CREATE DATABASE [$database];
                 try {
                     if ($target -eq 'test.log') {
                         & (Join-Path $PSScriptRoot 'logger-tests.ps1') -Server $Server -Database $database | Out-Null
+                    } elseif ($target -eq 'test.is_equals') {
+                        $null = Invoke-RegressionSql (Get-Content -Raw (Join-Path $PSScriptRoot 'api-tests.sql')) 'API_PASS:'
                     } else {
-                        $null = Invoke-RegressionSql $assertions 'ASSERTION_PASS: 62 cases'
+                        $null = Invoke-RegressionSql $mutationAssertions 'ASSERTION_PASS: 141 cases'
                     }
                 }
                 catch {
-                    if ($_.Exception.Message -notmatch "Assertion case failed:|Logger case '") { throw }
+                    if ($_.Exception.Message -notmatch "Assertion case failed:|Logger case '|Equality compatibility alias changed behavior") { throw }
                     $killed = $true
                 }
                 if (-not $killed) { throw "Undetected return-only mutation: $target" }
@@ -153,17 +283,37 @@ CREATE DATABASE [$database];
                 }
             }
         }
-        $null = Invoke-RegressionSql $assertions 'ASSERTION_PASS: 62 cases'
+        $null = Invoke-RegressionSql $assertions 'ASSERTION_PASS: 141 cases'
         & (Join-Path $PSScriptRoot 'logger-tests.ps1') -Server $Server -Database $database | Out-Null
-        Write-Output 'PASS: 5/5 return-only mutants detected; original modules restored and rechecked.'
+        $null = Invoke-RegressionSql (Get-Content -Raw (Join-Path $PSScriptRoot 'api-tests.sql')) 'API_PASS:'
+        Write-Output 'PASS: 13/13 selected mutants detected; original modules restored and rechecked.'
     }
 }
 finally {
     if ($null -ne $moduleConnection) { $moduleConnection.Dispose() }
     [System.Data.SqlClient.SqlConnection]::ClearAllPools()
-    if ($owned) {
-        $null = Invoke-RegressionSql -TargetDatabase master -Sql "DROP DATABASE [$database];"
-        Write-Output "Dropped isolated database: $database"
+    try {
+        if ($coverageOwned) {
+            $null = Invoke-RegressionSql -TargetDatabase master -Sql @"
+IF EXISTS (SELECT 1 FROM sys.server_event_sessions WHERE name = N'$coverageSession')
+    DROP EVENT SESSION [$coverageSession] ON SERVER;
+"@
+            Write-Output "Dropped coverage session: $coverageSession"
+        }
+    }
+    finally {
+        try {
+            if ($collationOwned) {
+                $null = Invoke-RegressionSql -TargetDatabase master -Sql "DROP DATABASE [$collationDatabase];"
+                Write-Output "Dropped width-collation database: $collationDatabase"
+            }
+        }
+        finally {
+            if ($owned) {
+                $null = Invoke-RegressionSql -TargetDatabase master -Sql "DROP DATABASE [$database];"
+                Write-Output "Dropped isolated database: $database"
+            }
+        }
     }
 }
 Write-Output 'LOCAL_REGRESSION_PASS: SQL Server checks passed; Fabric execution and line/branch coverage are not measured.'

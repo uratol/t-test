@@ -2,19 +2,26 @@
 -- Run install.sql first, then this entire file outside a transaction.
 -- Expected errors are caught and checked independently of framework assertions.
 SET NOCOUNT ON;
-IF @@TRANCOUNT > 0
-    THROW 51090, 'Run assertion-tests.sql outside a transaction.', 1;
+IF @@TRANCOUNT > 0 OR (@@OPTIONS & 2) = 2
+    THROW 51090, 'Run assertion-tests.sql outside a transaction with IMPLICIT_TRANSACTIONS OFF.', 1;
 SET XACT_ABORT OFF;
 IF OBJECT_ID(N'test.assert_resultset_equals', N'P') IS NULL
     OR OBJECT_ID(N'test.get_query_schema', N'P') IS NULL
     OR OBJECT_ID(N'test.assert_schema_signature', N'P') IS NULL
     OR OBJECT_ID(N'test.assert_query_schemas_equal', N'P') IS NULL
+    OR OBJECT_ID(N'test.assert_not_equals', N'P') IS NULL
+    OR OBJECT_ID(N'test.assert_like', N'P') IS NULL
+    OR OBJECT_ID(N'test.assert_object_exists', N'P') IS NULL
+    OR OBJECT_ID(N'test.assert_object_does_not_exist', N'P') IS NULL
+    OR OBJECT_ID(N'test.assert_empty_table', N'P') IS NULL
+    OR OBJECT_ID(N'test.assert_equals_table', N'P') IS NULL
     THROW 51090, 'Install the framework before running assertion checks.', 1;
 
 DECLARE @cases TABLE (
     id int IDENTITY(1,1), name nvarchar(100), api char(1),
     expected nvarchar(max), actual nvarchar(max),
-    error_number int, error_pattern nvarchar(300)
+    error_number int, error_pattern nvarchar(300),
+    message nvarchar(max), expected_diagnostic nvarchar(max)
 );
 DECLARE @probes TABLE (object_id int);
 DECLARE @i int = 1, @count int, @name nvarchar(100), @api char(1),
@@ -22,7 +29,113 @@ DECLARE @i int = 1, @count int, @name nvarchar(100), @api char(1),
     @expected_error int, @expected_pattern nvarchar(300),
     @error int, @error_message nvarchar(max), @failure nvarchar(2048),
     @whitespace nvarchar(4) = N' ' + NCHAR(9) + NCHAR(10) + NCHAR(13),
-    @long_query nvarchar(max);
+    @long_query nvarchar(max), @max_pattern nvarchar(max),
+    @expected_created bit = 0, @actual_created bit = 0, @different_created bit = 0,
+    @wide_expected_created bit = 0, @wide_actual_created bit = 0,
+    @wide_expected_view_created bit = 0, @wide_actual_view_created bit = 0,
+    @wide_different_view_created bit = 0, @invalid_name nvarchar(776),
+    @width_created bit = 0,
+    @width_name nvarchar(258) = QUOTENAME(NCHAR(65283) + N'_assert_width'),
+    @width_qualified nvarchar(300), @fixture_sql nvarchar(max), @preview_marker int,
+    @emoji nvarchar(2) = NCHAR(55357) + NCHAR(56832),
+    @long_pattern nvarchar(max), @long_actual nvarchar(max),
+    @unicode_pattern nvarchar(max), @unicode_actual nvarchar(max), @short_emoji_value nvarchar(max),
+    @call_message nvarchar(max), @expected_diagnostic nvarchar(max);
+
+SET @width_qualified = N'dbo.' + @width_name;
+
+IF OBJECT_ID(N'tempdb..#assert_expected') IS NOT NULL OR OBJECT_ID(N'tempdb..#assert_actual') IS NOT NULL
+    OR OBJECT_ID(N'tempdb..#assert_duplicates') IS NOT NULL OR OBJECT_ID(N'tempdb..#assert_values') IS NOT NULL
+    OR OBJECT_ID(N'tempdb..#assert_empty') IS NOT NULL OR OBJECT_ID(N'tempdb..#assert_schema') IS NOT NULL
+    OR OBJECT_ID(N'tempdb..#assert_xml') IS NOT NULL
+    OR OBJECT_ID(N'tempdb..#assert_variant') IS NOT NULL
+    OR OBJECT_ID(N'tempdb..#assert_regular_copy') IS NOT NULL
+    OR OBJECT_ID(N'tempdb..#assert_type') IS NOT NULL OR OBJECT_ID(N'tempdb..#assert_length') IS NOT NULL
+    OR OBJECT_ID(N'tempdb..#assert_edge_expected') IS NOT NULL OR OBJECT_ID(N'tempdb..#assert_edge_actual') IS NOT NULL
+    OR OBJECT_ID(N'tempdb..#assert_edge_encoding') IS NOT NULL OR OBJECT_ID(N'tempdb..#assert_edge_binary') IS NOT NULL
+    OR OBJECT_ID(N'tempdb..#assert_edge_offset') IS NOT NULL OR OBJECT_ID(N'tempdb..#assert_edge_long') IS NOT NULL
+    OR OBJECT_ID(N'test._assert_table_expected') IS NOT NULL
+    OR OBJECT_ID(N'test._assert_table_actual') IS NOT NULL
+    OR OBJECT_ID(N'test._assert_table_different') IS NOT NULL
+    OR OBJECT_ID(N'test._assert_wide_expected') IS NOT NULL OR OBJECT_ID(N'test._assert_wide_actual') IS NOT NULL
+    OR OBJECT_ID(N'test._assert_wide_expected_view') IS NOT NULL OR OBJECT_ID(N'test._assert_wide_actual_view') IS NOT NULL
+    OR OBJECT_ID(N'test._assert_wide_different_view') IS NOT NULL
+    OR OBJECT_ID(@width_name) IS NOT NULL OR OBJECT_ID(@width_qualified) IS NOT NULL
+    THROW 51090, 'Assertion fixture names already exist; nothing was overwritten.', 1;
+
+BEGIN TRY
+SET @fixture_sql = N'CREATE TABLE ' + @width_qualified + N'(id int);';
+EXEC(@fixture_sql);
+SET @width_created = 1;
+CREATE TABLE test._assert_table_expected (id int NOT NULL, [odd]]name] nvarchar(20) COLLATE Latin1_General_100_BIN2);
+SET @expected_created = 1;
+CREATE TABLE test._assert_table_actual (id int NULL, [odd]]name] nvarchar(20) COLLATE Latin1_General_100_CI_AS);
+SET @actual_created = 1;
+CREATE TABLE test._assert_table_different (id int NULL, [odd]]name] nvarchar(20) COLLATE Latin1_General_100_CI_AS);
+SET @different_created = 1;
+INSERT test._assert_table_expected VALUES (1, N'a'), (1, N'a'), (2, NULL);
+INSERT test._assert_table_actual VALUES (2, NULL), (1, N'a'), (1, N'a');
+INSERT test._assert_table_different VALUES (1, N'a'), (2, NULL), (2, NULL);
+
+CREATE TABLE test._assert_wide_expected(id int, value binary(5000));
+SET @wide_expected_created = 1;
+CREATE TABLE test._assert_wide_actual(id int, value binary(5000));
+SET @wide_actual_created = 1;
+INSERT test._assert_wide_expected VALUES (1, 0x01), (2, 0x02);
+INSERT test._assert_wide_actual SELECT * FROM test._assert_wide_expected;
+EXEC(N'CREATE VIEW test._assert_wide_expected_view AS SELECT a.value AS first_value, b.value AS second_value
+    FROM test._assert_wide_expected a JOIN test._assert_wide_expected b ON a.id = b.id;');
+SET @wide_expected_view_created = 1;
+EXEC(N'CREATE VIEW test._assert_wide_actual_view AS SELECT a.value AS first_value, b.value AS second_value
+    FROM test._assert_wide_actual a JOIN test._assert_wide_actual b ON a.id = b.id;');
+SET @wide_actual_view_created = 1;
+EXEC(N'CREATE VIEW test._assert_wide_different_view AS SELECT
+    CONVERT(binary(5000), STUFF(a.value, 5000, 1, 0x03)) AS first_value, b.value AS second_value
+    FROM test._assert_wide_actual a JOIN test._assert_wide_actual b ON a.id = b.id;');
+SET @wide_different_view_created = 1;
+
+CREATE TABLE #assert_expected (id int, value nvarchar(max));
+CREATE TABLE #assert_actual (id int, value nvarchar(max));
+CREATE TABLE #assert_duplicates (id int, value nvarchar(max));
+CREATE TABLE #assert_values (id int, value nvarchar(max));
+CREATE TABLE #assert_empty (id int, value nvarchar(max));
+CREATE TABLE #assert_schema (value nvarchar(max), id int);
+CREATE TABLE #assert_xml (value xml);
+CREATE TABLE #assert_variant (value sql_variant);
+INSERT #assert_expected VALUES (1, N'a'), (1, N'a'), (2, NULL);
+INSERT #assert_actual VALUES (2, NULL), (1, N'a'), (1, N'a');
+INSERT #assert_duplicates VALUES (1, N'a'), (2, NULL), (2, NULL);
+INSERT #assert_values VALUES (1, N'a'), (1, N'a'), (2, N'not null');
+CREATE TABLE #assert_regular_copy (id int, [odd]]name] nvarchar(20));
+INSERT #assert_regular_copy SELECT * FROM test._assert_table_actual;
+
+CREATE TABLE #assert_type (id bigint, value nvarchar(max));
+CREATE TABLE #assert_length (id int, value nvarchar(20));
+CREATE TABLE #assert_edge_expected (
+    text_value varchar(20) COLLATE Latin1_General_100_CI_AS_SC_UTF8,
+    bytes_value varbinary(max), offset_value datetimeoffset(0), long_value nvarchar(max));
+CREATE TABLE #assert_edge_actual (
+    text_value varchar(20) COLLATE Latin1_General_100_CI_AS_SC_UTF8,
+    bytes_value varbinary(max), offset_value datetimeoffset(0), long_value nvarchar(max));
+CREATE TABLE #assert_edge_encoding (
+    text_value varchar(20) COLLATE Latin1_General_100_CI_AS_SC_UTF8,
+    bytes_value varbinary(max), offset_value datetimeoffset(0), long_value nvarchar(max));
+CREATE TABLE #assert_edge_binary (
+    text_value varchar(20) COLLATE Latin1_General_100_CI_AS_SC_UTF8,
+    bytes_value varbinary(max), offset_value datetimeoffset(0), long_value nvarchar(max));
+CREATE TABLE #assert_edge_offset (
+    text_value varchar(20) COLLATE Latin1_General_100_CI_AS_SC_UTF8,
+    bytes_value varbinary(max), offset_value datetimeoffset(0), long_value nvarchar(max));
+CREATE TABLE #assert_edge_long (
+    text_value varchar(20) COLLATE Latin1_General_100_CI_AS_SC_UTF8,
+    bytes_value varbinary(max), offset_value datetimeoffset(0), long_value nvarchar(max));
+INSERT #assert_edge_expected VALUES (NCHAR(1046), 0x01, '2024-01-01T14:00:00+02:00',
+    REPLICATE(CONVERT(nvarchar(max), N'x'), 6000));
+INSERT #assert_edge_actual SELECT * FROM #assert_edge_expected;
+INSERT #assert_edge_encoding SELECT NCHAR(1065), bytes_value, offset_value, long_value FROM #assert_edge_expected;
+INSERT #assert_edge_binary SELECT text_value, 0x0100, offset_value, long_value FROM #assert_edge_expected;
+INSERT #assert_edge_offset SELECT text_value, bytes_value, '2024-01-01T12:00:00+00:00', long_value FROM #assert_edge_expected;
+INSERT #assert_edge_long SELECT text_value, bytes_value, offset_value, long_value + N'y' FROM #assert_edge_expected;
 
 -- D: result data, Q: query schemas, S: explicit schema, G: metadata reader.
 INSERT @cases (name, api, expected, actual, error_number, error_pattern) VALUES
@@ -108,12 +221,129 @@ INSERT @cases (name, api, expected, actual, error_number, error_pattern) VALUES
             CAST(NULL AS numeric(12,4)) AS quantity, CAST(NULL AS datetime2(3)) AS stamp,
             CAST(NULL AS datetimeoffset(5)) AS zone, CAST(NULL AS time(7)) AS clock', 0, NULL);
 
+-- N: not equal, L: LIKE, O/X: object exists/absent, E: empty table, T: table equality.
+INSERT @cases (name, api, expected, actual, error_number, error_pattern) VALUES
+    (N'not equal values', 'N', N'1', N'2', 0, NULL),
+    (N'not equal NULL versus value', 'N', NULL, N'1', 0, NULL),
+    (N'not equal rejects equal values', 'N', N'a', N'a', 70001, N'%must differ%'),
+    (N'not equal rejects equal NULLs', 'N', NULL, NULL, 70001, N'%must differ%'),
+    (N'not equal reuses numeric comparison', 'N', N'01', N'1', 70001, N'%must differ%'),
+    (N'not equal reuses JSON comparison', 'N', N'{"a":1,"b":2}', N'{"b":2,"a":1}', 70001, N'%must differ%'),
+    (N'LIKE wildcards', 'L', N'h_llo%', N'hello world', 0, NULL),
+    (N'LIKE literal wildcards', 'L', N'[%][_][[]', N'%_[', 0, NULL),
+    (N'LIKE equal NULLs', 'L', NULL, NULL, 0, NULL),
+    (N'LIKE NULL pattern mismatch', 'L', NULL, N'a', 70001, N'%LIKE pattern%'),
+    (N'LIKE NULL value mismatch', 'L', N'%', NULL, 70001, N'%LIKE pattern%'),
+    (N'LIKE ordinary mismatch', 'L', N'a%', N'bbb', 70001, N'%LIKE pattern%'),
+    (N'object procedure exists', 'O', NULL, N'test.run', 0, NULL),
+    (N'object quoted name exists', 'O', NULL, N'[test].[run]', 0, NULL),
+    (N'object temp table exists', 'O', NULL, N'[#assert_expected]', 0, NULL),
+    (N'object qualified temp table exists', 'O', NULL, N'tempdb..#assert_expected', 0, NULL),
+    (N'object temp in wrong database fails', 'O', NULL, N'no_such_assertion_database..#assert_expected', 70001, N'%must exist%'),
+    (N'object missing fails', 'O', NULL, N'test.no_such_assertion_object', 70001, N'%must exist%'),
+    (N'object NULL fails', 'O', NULL, NULL, 70001, N'%must exist%'),
+    (N'absent object passes', 'X', NULL, N'test.no_such_assertion_object', 0, NULL),
+    (N'existing object fails absent check', 'X', NULL, N'test.run', 70001, N'%must not exist%'),
+    (N'existing temp fails absent check', 'X', NULL, N'#assert_expected', 70001, N'%must not exist%'),
+    (N'existing qualified temp fails absent check', 'X', NULL, N'tempdb..#assert_expected', 70001, N'%must not exist%'),
+    (N'temp in wrong database is absent', 'X', NULL, N'no_such_assertion_database..#assert_expected', 0, NULL),
+    (N'absent object NULL rejected', 'X', NULL, NULL, 70001, N'%object name must not%'),
+    (N'absent object empty rejected', 'X', NULL, N' ', 70001, N'%object name must not%'),
+    (N'absent object invalid base rejected', 'X', NULL, N'[dbo].[]', 70001, N'%object name must not%'),
+    (N'empty table passes', 'E', NULL, N'#assert_empty', 0, NULL),
+    (N'empty table allows non-groupable type', 'E', NULL, N'#assert_xml', 0, NULL),
+    (N'nonempty table fails', 'E', NULL, N'#assert_actual', 70001, N'%must be empty%'),
+    (N'nonempty view fails', 'E', NULL, N'test.test', 70001, N'%must be empty%'),
+    (N'empty check missing table', 'E', NULL, N'test.no_such_assertion_table', 70001, N'%visible user table/view%'),
+    (N'empty check NULL table', 'E', NULL, NULL, 70001, N'%visible user table/view%'),
+    (N'empty check rejects procedure', 'E', NULL, N'test.run', 70001, N'%visible user table/view%'),
+    (N'empty check rejects system view', 'E', NULL, N'sys.objects', 70001, N'%visible user table/view%'),
+    (N'table equal duplicate bags', 'T', N'#assert_expected', N'#assert_actual', 0, NULL),
+    (N'table duplicate distribution differs', 'T', N'#assert_expected', N'#assert_duplicates', 70001, N'%duplicate counts%'),
+    (N'table values differ including NULL', 'T', N'#assert_expected', N'#assert_values', 70001, N'%duplicate counts%'),
+    (N'table missing rows', 'T', N'#assert_expected', N'#assert_empty', 70001, N'%duplicate counts%'),
+    (N'table extra actual rows', 'T', N'#assert_empty', N'#assert_actual', 70001, N'%duplicate counts%'),
+    (N'table empty bags match', 'T', N'#assert_empty', N'#assert_empty', 0, NULL),
+    (N'table column order differs', 'T', N'#assert_expected', N'#assert_schema', 70001, N'%column names, order and types%'),
+    (N'table base type differs', 'T', N'#assert_expected', N'#assert_type', 70001, N'%column names, order and types%'),
+    (N'table column length differs', 'T', N'#assert_expected', N'#assert_length', 70001, N'%column names, order and types%'),
+    (N'table same-type column name differs', 'T', N'test._assert_table_actual', N'#assert_length', 70001, N'%column names, order and types%'),
+    (N'table NULL expected name', 'T', NULL, N'#assert_actual', 70001, N'%visible user table/view%'),
+    (N'table NULL actual name', 'T', N'#assert_expected', NULL, 70001, N'%visible user table/view%'),
+    (N'table long mixed-type rows equal', 'T', N'#assert_edge_expected', N'#assert_edge_actual', 0, NULL),
+    (N'table preserves Unicode across code pages', 'T', N'#assert_edge_expected', N'#assert_edge_encoding', 70001, N'%duplicate counts%'),
+    (N'table binary trailing zero differs', 'T', N'#assert_edge_expected', N'#assert_edge_binary', 70001, N'%duplicate counts%'),
+    (N'table time zone offset differs', 'T', N'#assert_edge_expected', N'#assert_edge_offset', 70001, N'%duplicate counts%'),
+    (N'table long value tail differs', 'T', N'#assert_edge_expected', N'#assert_edge_long', 70001, N'%duplicate counts%'),
+    (N'table wide fixed-width view matches', 'T', N'test._assert_wide_expected_view', N'test._assert_wide_actual_view', 0, NULL),
+    (N'table wide binary tail differs', 'T', N'test._assert_wide_expected_view', N'test._assert_wide_different_view', 70001, N'%duplicate counts%'),
+    (N'table unsupported type rejected', 'T', N'#assert_xml', N'#assert_xml', 70001, N'%supported groupable%'),
+    (N'table actual variant type rejected', 'T', N'#assert_empty', N'#assert_variant', 70001, N'%supported groupable%'),
+    (N'table metadata view compares', 'T', N'test.test', N'[test].[test]', 0, NULL),
+    (N'table regular rows compare', 'T', N'test._assert_table_expected', N'[test].[_assert_table_actual]', 0, NULL),
+    (N'table mixed regular and temp metadata', 'T', N'test._assert_table_expected', N'#assert_regular_copy', 0, NULL),
+    (N'table regular duplicate counts differ', 'T', N'test._assert_table_expected', N'test._assert_table_different', 70001, N'%duplicate counts%'),
+    (N'table rejects non-table object', 'T', N'test.run', N'#assert_expected', 70001, N'%visible user table/view%'),
+    (N'table rejects system view', 'T', N'sys.objects', N'sys.objects', 70001, N'%visible user table/view%'),
+    (N'table rejects cross-database name', 'T', N'master.sys.objects', N'#assert_expected', 70001, N'%visible user table/view%'),
+    (N'table rejects SQL text as name', 'T', N'#assert_expected; DROP TABLE #assert_actual;', N'#assert_actual', 70001, N'%visible user table/view%');
+
+SET @max_pattern = REPLICATE(CONVERT(nvarchar(max), N'x'), 4000);
+SET @invalid_name = REPLICATE(CONVERT(nvarchar(max), N's'), 129) + N'.#assert_expected';
+SET @long_pattern = REPLICATE(CONVERT(nvarchar(max), N'x'), 3999) + N'a';
+SET @long_actual = REPLICATE(CONVERT(nvarchar(max), N'x'), 3999) + N'b';
+SET @unicode_pattern = N'q' + REPLICATE(CONVERT(nvarchar(max), @emoji), 700) + N'a';
+SET @unicode_actual = N'q' + REPLICATE(CONVERT(nvarchar(max), @emoji), 700) + N'b';
+SET @short_emoji_value = REPLICATE(CONVERT(nvarchar(max), @emoji), 101);
+INSERT @cases (name, api, expected, actual, error_number, error_pattern) VALUES
+    (N'LIKE maximum pattern', 'L', @max_pattern, @max_pattern, 0, NULL),
+    (N'LIKE oversized pattern rejected', 'L', @max_pattern + N'x', @max_pattern, 70001, N'%8000 bytes%'),
+    (N'object overlength qualifier rejected', 'O', NULL, @invalid_name, 70001, N'%must exist%'),
+    (N'absent object overlength qualifier rejected', 'X', NULL, @invalid_name, 70001, N'%object name must not%'),
+    (N'empty table overlength qualifier rejected', 'E', NULL, @invalid_name, 70001, N'%visible user table/view%'),
+    (N'object fullwidth hash is permanent', 'O', NULL, @width_name, 0, NULL),
+    (N'fullwidth hash permanent object is present', 'X', NULL, @width_name, 70001, N'%must not exist%'),
+    (N'empty fullwidth hash permanent table', 'E', NULL, @width_name, 0, NULL),
+    (N'table fullwidth hash is permanent', 'T', @width_name, @width_qualified, 0, NULL),
+    (N'LIKE long mismatch previews', 'L', @long_pattern, @long_actual, 70001,
+        N'%a> (bytes 8000); actual <%b> (bytes 8000)%'),
+    (N'LIKE Unicode preview boundaries', 'L', @unicode_pattern, @unicode_actual, 70001,
+        N'%' + @emoji + N'a> (bytes 2804); actual <%' + @emoji + N'b> (bytes 2804)%'),
+    (N'LIKE pattern preview does not overlap', 'L', @short_emoji_value, N'x', 70001,
+        N'%LIKE pattern <' + @short_emoji_value + N'> (bytes 404); actual <x>%'),
+    (N'LIKE actual preview does not overlap', 'L', N'x', @short_emoji_value, 70001,
+        N'%LIKE pattern <x> (bytes 2); actual <' + @short_emoji_value + N'> (bytes 404)%'),
+    (N'LIKE long caller context', 'L', N'a', N'b', 70001, N'%Caller:%LIKE pattern <a>%actual <b>%'),
+    (N'LIKE oversized pattern long context', 'L', @max_pattern + N'x', N'x', 70001,
+        N'%Caller:%LIKE pattern must not exceed 8000 bytes.%');
+
+UPDATE @cases SET expected_diagnostic = CONVERT(nvarchar(max), N'Unit-test fail: ') + name
+    + N': LIKE pattern <' + REPLICATE(N'x', 100) + N'...' + REPLICATE(N'x', 99)
+    + N'a> (bytes 8000); actual <' + REPLICATE(N'x', 100) + N'...' + REPLICATE(N'x', 99)
+    + N'b> (bytes 8000)'
+WHERE name = N'LIKE long mismatch previews';
+UPDATE @cases SET expected_diagnostic = CONVERT(nvarchar(max), N'Unit-test fail: ') + name
+    + N': LIKE pattern <q' + REPLICATE(CONVERT(nvarchar(max), @emoji), 99)
+    + N'...' + REPLICATE(CONVERT(nvarchar(max), @emoji), 99) + N'a> (bytes 2804); actual <q'
+    + REPLICATE(CONVERT(nvarchar(max), @emoji), 99)
+    + N'...' + REPLICATE(CONVERT(nvarchar(max), @emoji), 99) + N'b> (bytes 2804)'
+WHERE name = N'LIKE Unicode preview boundaries';
+UPDATE @cases SET message = N'Caller:' + REPLICATE(CONVERT(nvarchar(max), @emoji), 1500),
+    expected_diagnostic = N'Unit-test fail: Caller:' + REPLICATE(CONVERT(nvarchar(max), @emoji), 193)
+        + N': LIKE pattern <a> (bytes 2); actual <b> (bytes 2)'
+WHERE name = N'LIKE long caller context';
+UPDATE @cases SET message = N'Caller:' + REPLICATE(CONVERT(nvarchar(max), @emoji), 1500),
+    expected_diagnostic = N'Unit-test fail: Caller:' + REPLICATE(CONVERT(nvarchar(max), @emoji), 193)
+        + N': LIKE pattern must not exceed 8000 bytes.'
+WHERE name = N'LIKE oversized pattern long context';
+
 SET @count = (SELECT COUNT(*) FROM @cases);
 WHILE @i <= @count
 BEGIN
     -- Arrange
     SELECT @name = name, @api = api, @expected = expected, @actual = actual,
-        @expected_error = error_number, @expected_pattern = error_pattern
+        @expected_error = error_number, @expected_pattern = error_pattern,
+        @call_message = COALESCE(message, name), @expected_diagnostic = expected_diagnostic
     FROM @cases WHERE id = @i;
     SELECT @error = 0, @error_message = NULL, @schema = N'stale output';
     DELETE @probes;
@@ -126,7 +356,13 @@ BEGIN
         IF @api = 'D' EXEC test.assert_resultset_equals @name, @expected, @actual;
         ELSE IF @api = 'Q' EXEC test.assert_query_schemas_equal @name, @expected, @actual;
         ELSE IF @api = 'S' EXEC test.assert_schema_signature @name, @expected, @actual;
-        ELSE EXEC test.get_query_schema @name, @actual, @schema OUTPUT;
+        ELSE IF @api = 'G' EXEC test.get_query_schema @name, @actual, @schema OUTPUT;
+        ELSE IF @api = 'N' EXEC test.assert_not_equals @name, @expected, @actual;
+        ELSE IF @api = 'L' EXEC test.assert_like @call_message, @expected, @actual;
+        ELSE IF @api = 'O' EXEC test.assert_object_exists @name, @actual;
+        ELSE IF @api = 'X' EXEC test.assert_object_does_not_exist @name, @actual;
+        ELSE IF @api = 'E' EXEC test.assert_empty_table @name, @actual;
+        ELSE IF @api = 'T' EXEC test.assert_equals_table @name, @expected, @actual;
     END TRY
     BEGIN CATCH
         SELECT @error = ERROR_NUMBER(), @error_message = ERROR_MESSAGE();
@@ -137,10 +373,25 @@ BEGIN
         (@expected_pattern IS NOT NULL AND COALESCE(@error_message, N'') NOT LIKE @expected_pattern)
         OR (@api = 'G' AND @expected_error = 0 AND
             (@schema IS NULL OR CONVERT(varbinary(max), @schema) <> CONVERT(varbinary(max), @expected)))
+        OR (@expected_diagnostic IS NOT NULL AND CONVERT(varbinary(max),
+            LEFT(COALESCE(@error_message, N'') COLLATE Latin1_General_100_CI_AS_KS_WS_SC_UTF8,
+                LEN(@expected_diagnostic COLLATE Latin1_General_100_CI_AS_KS_WS_SC_UTF8)))
+            <> CONVERT(varbinary(max), @expected_diagnostic))
     BEGIN
         SET @failure = CONCAT(N'Assertion case failed: ', @name, N'; expected error ', @expected_error,
             N', got ', @error, N'; ', @error_message, N'; schema: ', @schema);
         THROW 51091, @failure, 1;
+    END;
+    IF @name = N'LIKE Unicode preview boundaries'
+    BEGIN
+        SET @preview_marker = CHARINDEX(N'...', @error_message);
+        WHILE @preview_marker > 0
+        BEGIN
+            IF UNICODE(SUBSTRING(@error_message, @preview_marker - 1, 1)) BETWEEN 55296 AND 56319
+                OR UNICODE(SUBSTRING(@error_message, @preview_marker + 3, 1)) BETWEEN 56320 AND 57343
+                THROW 51091, 'Assertion case failed: LIKE preview split a surrogate pair.', 1;
+            SET @preview_marker = CHARINDEX(N'...', @error_message, @preview_marker + 3);
+        END;
     END;
     IF EXISTS (
         SELECT object_id FROM sys.views
@@ -156,4 +407,34 @@ BEGIN
     PRINT CONCAT(N'PASS: ', @name);
     SET @i += 1;
 END;
+DROP TABLE #assert_expected, #assert_actual, #assert_duplicates, #assert_values, #assert_empty, #assert_schema,
+    #assert_xml, #assert_variant, #assert_regular_copy;
+DROP TABLE #assert_type, #assert_length, #assert_edge_expected, #assert_edge_actual,
+    #assert_edge_encoding, #assert_edge_binary, #assert_edge_offset, #assert_edge_long;
+DROP TABLE test._assert_table_expected, test._assert_table_actual, test._assert_table_different;
+DROP VIEW test._assert_wide_expected_view, test._assert_wide_actual_view, test._assert_wide_different_view;
+DROP TABLE test._assert_wide_expected, test._assert_wide_actual;
+SET @fixture_sql = N'DROP TABLE ' + @width_qualified + N';';
+EXEC(@fixture_sql);
 PRINT CONCAT(N'ASSERTION_PASS: ', @count, N' cases; no leaked probe views.');
+END TRY
+BEGIN CATCH
+    DROP TABLE IF EXISTS #assert_expected, #assert_actual, #assert_duplicates, #assert_values,
+        #assert_empty, #assert_schema, #assert_xml, #assert_variant, #assert_regular_copy, #assert_type, #assert_length,
+        #assert_edge_expected, #assert_edge_actual, #assert_edge_encoding,
+        #assert_edge_binary, #assert_edge_offset, #assert_edge_long;
+    IF @expected_created = 1 DROP TABLE IF EXISTS test._assert_table_expected;
+    IF @actual_created = 1 DROP TABLE IF EXISTS test._assert_table_actual;
+    IF @different_created = 1 DROP TABLE IF EXISTS test._assert_table_different;
+    IF @wide_expected_view_created = 1 DROP VIEW IF EXISTS test._assert_wide_expected_view;
+    IF @wide_actual_view_created = 1 DROP VIEW IF EXISTS test._assert_wide_actual_view;
+    IF @wide_different_view_created = 1 DROP VIEW IF EXISTS test._assert_wide_different_view;
+    IF @wide_expected_created = 1 DROP TABLE IF EXISTS test._assert_wide_expected;
+    IF @wide_actual_created = 1 DROP TABLE IF EXISTS test._assert_wide_actual;
+    IF @width_created = 1
+    BEGIN
+        SET @fixture_sql = N'DROP TABLE IF EXISTS ' + @width_qualified + N';';
+        EXEC(@fixture_sql);
+    END;
+    THROW;
+END CATCH;

@@ -336,6 +336,234 @@ BEGIN
 END;
 GO
 
+CREATE OR ALTER PROC [test].[assert_not_equals]
+	@message nvarchar(max),
+	@expected nvarchar(max),
+	@actual nvarchar(max)
+AS
+BEGIN
+	SET NOCOUNT ON;
+	IF test.is_equal(@expected, @actual) = 1
+	BEGIN
+		SET @message = CONCAT(N'Unit-test fail: ', @message,
+			N': values must differ; both compare equal to ', COALESCE(N'<' + @expected + N'>', N'null'), N'.');
+		EXEC test.throw @message = @message, @error_number = 70001;
+	END;
+END;
+GO
+
+CREATE OR ALTER PROC [test].[assert_like]
+	@message nvarchar(max),
+	@expected_pattern nvarchar(max),
+	@actual nvarchar(max)
+AS
+BEGIN
+	SET NOCOUNT ON;
+	DECLARE @matches bit = 0;
+	IF DATALENGTH(@expected_pattern) > 8000
+	BEGIN
+		SET @message = CONCAT(N'Unit-test fail: ',
+			LEFT(@message COLLATE Latin1_General_100_CI_AS_KS_WS_SC_UTF8, 200),
+			N': LIKE pattern must not exceed 8000 bytes.');
+		EXEC test.throw @message = @message, @error_number = 70001;
+	END;
+	IF @expected_pattern IS NULL AND @actual IS NULL
+		SET @matches = 1;
+	ELSE IF @actual LIKE @expected_pattern
+		SET @matches = 1;
+	IF @matches = 1
+		RETURN;
+	DECLARE @expected_preview nvarchar(max) = @expected_pattern, @actual_preview nvarchar(max) = @actual;
+	-- The head and tail must omit content rather than overlap.
+	IF DATALENGTH(@expected_preview) > 400
+		AND DATALENGTH(LEFT(@expected_preview COLLATE Latin1_General_100_CI_AS_KS_WS_SC_UTF8, 100))
+			+ DATALENGTH(RIGHT(@expected_preview COLLATE Latin1_General_100_CI_AS_KS_WS_SC_UTF8, 100)) < DATALENGTH(@expected_preview)
+		SET @expected_preview = LEFT(@expected_preview COLLATE Latin1_General_100_CI_AS_KS_WS_SC_UTF8, 100)
+			+ N'...' + RIGHT(@expected_preview COLLATE Latin1_General_100_CI_AS_KS_WS_SC_UTF8, 100);
+	IF DATALENGTH(@actual_preview) > 400
+		AND DATALENGTH(LEFT(@actual_preview COLLATE Latin1_General_100_CI_AS_KS_WS_SC_UTF8, 100))
+			+ DATALENGTH(RIGHT(@actual_preview COLLATE Latin1_General_100_CI_AS_KS_WS_SC_UTF8, 100)) < DATALENGTH(@actual_preview)
+		SET @actual_preview = LEFT(@actual_preview COLLATE Latin1_General_100_CI_AS_KS_WS_SC_UTF8, 100)
+			+ N'...' + RIGHT(@actual_preview COLLATE Latin1_General_100_CI_AS_KS_WS_SC_UTF8, 100);
+	SET @message = CONCAT(LEFT(@message COLLATE Latin1_General_100_CI_AS_KS_WS_SC_UTF8, 200), N': LIKE pattern ',
+		COALESCE(N'<' + @expected_preview + N'>', N'null'), N' (bytes ', DATALENGTH(@expected_pattern), N'); actual ',
+		COALESCE(N'<' + @actual_preview + N'>', N'null'), N' (bytes ', DATALENGTH(@actual), N')');
+	EXEC test.assert_equals @message, 1, @matches;
+END;
+GO
+
+CREATE OR ALTER PROC [test].[assert_object_exists]
+	@message nvarchar(max),
+	@object_name nvarchar(776)
+AS
+BEGIN
+	SET NOCOUNT ON;
+	DECLARE @exists bit, @name nvarchar(1035) = @object_name, @base sysname = PARSENAME(@object_name, 1);
+	IF UNICODE(@base) = 35 AND PARSENAME(@object_name, 2) IS NULL
+		AND PARSENAME(@object_name, 3) IS NULL AND PARSENAME(@object_name, 4) IS NULL
+		SET @name = N'tempdb..' + QUOTENAME(@base);
+	SET @exists = CASE WHEN OBJECT_ID(@name) IS NOT NULL THEN 1 ELSE 0 END;
+	SET @message = CONCAT(@message, N': object must exist: ', COALESCE(@object_name, N'<null>'));
+	EXEC test.assert_equals @message, 1, @exists;
+END;
+GO
+
+CREATE OR ALTER PROC [test].[assert_object_does_not_exist]
+	@message nvarchar(max),
+	@object_name nvarchar(776)
+AS
+BEGIN
+	SET NOCOUNT ON;
+	DECLARE @exists bit, @name nvarchar(1035) = @object_name, @base sysname = PARSENAME(@object_name, 1);
+	IF @object_name IS NULL OR TRIM(@object_name) = N'' OR @base IS NULL
+	BEGIN
+		SET @message = CONCAT(@message, N': object name must not be NULL, empty or invalid.');
+		EXEC test.assert_not_null @message, NULL;
+		RETURN;
+	END;
+	IF UNICODE(@base) = 35 AND PARSENAME(@object_name, 2) IS NULL
+		AND PARSENAME(@object_name, 3) IS NULL AND PARSENAME(@object_name, 4) IS NULL
+		SET @name = N'tempdb..' + QUOTENAME(@base);
+	SET @exists = CASE WHEN OBJECT_ID(@name) IS NOT NULL THEN 1 ELSE 0 END;
+	SET @message = CONCAT(@message, N': object must not exist: ', @object_name);
+	EXEC test.assert_equals @message, 0, @exists;
+END;
+GO
+
+CREATE OR ALTER PROC [test].[get_table_info]
+	@message nvarchar(max),
+	@table_name nvarchar(776),
+	@qualified_name nvarchar(1035) OUTPUT,
+	@object_id int OUTPUT,
+	@is_temp bit OUTPUT
+AS
+BEGIN
+	SET NOCOUNT ON;
+	DECLARE @name sysname = PARSENAME(@table_name, 1), @schema sysname,
+		@valid bit = 0;
+	SELECT @qualified_name = NULL, @object_id = NULL, @is_temp = 0;
+	IF @name IS NOT NULL AND PARSENAME(@table_name, 3) IS NULL
+		AND PARSENAME(@table_name, 4) IS NULL
+	BEGIN
+		IF UNICODE(@name) = 35 AND PARSENAME(@table_name, 2) IS NULL
+		BEGIN
+			IF CAST(SERVERPROPERTY('EngineEdition') AS int) = 11
+			BEGIN
+				SET @message = CONCAT(N'Unit-test fail: ', @message,
+					N': Fabric table assertions require persistent user tables/views, not #temp tables.');
+				EXEC test.throw @message = @message, @error_number = 70001;
+				RETURN;
+			END;
+			SET @is_temp = 1;
+			SET @qualified_name = QUOTENAME(@name);
+			SET @object_id = OBJECT_ID(N'tempdb..' + @qualified_name, N'U');
+			IF @object_id IS NOT NULL
+				SET @valid = 1;
+		END
+		ELSE
+		BEGIN
+			SET @object_id = OBJECT_ID(@table_name);
+			IF EXISTS (SELECT 1 FROM sys.objects WHERE object_id = @object_id AND type IN ('U', 'V'))
+			BEGIN
+				SELECT @schema = OBJECT_SCHEMA_NAME(@object_id), @name = OBJECT_NAME(@object_id);
+				SET @qualified_name = QUOTENAME(@schema) + N'.' + QUOTENAME(@name);
+				SET @valid = 1;
+			END;
+		END;
+	END;
+	SET @message = CONCAT(@message, N': expected a visible user table/view in this database or a SQL Server #temp table: ',
+		COALESCE(@table_name, N'<null>'));
+	EXEC test.assert_equals @message, 1, @valid;
+END;
+GO
+
+CREATE OR ALTER PROC [test].[assert_empty_table]
+	@message nvarchar(max),
+	@table_name nvarchar(776)
+AS
+BEGIN
+	SET NOCOUNT ON;
+	DECLARE @name nvarchar(1035), @object_id int, @is_temp bit, @has_rows bit, @sql nvarchar(max);
+	EXEC test.get_table_info @message, @table_name, @name OUTPUT, @object_id OUTPUT, @is_temp OUTPUT;
+	SET @sql = N'SELECT @has_rows = CASE WHEN EXISTS (SELECT 1 FROM ' + @name + N') THEN 1 ELSE 0 END;';
+	EXEC sys.sp_executesql @sql, N'@has_rows bit OUTPUT', @has_rows = @has_rows OUTPUT;
+	SET @message = CONCAT(@message, N': table must be empty: ', @table_name);
+	EXEC test.assert_equals @message, 0, @has_rows;
+END;
+GO
+
+CREATE OR ALTER PROC [test].[assert_equals_table]
+	@message nvarchar(max),
+	@expected_table nvarchar(776),
+	@actual_table nvarchar(776)
+AS
+BEGIN
+	SET NOCOUNT ON;
+	DECLARE @expected_name nvarchar(1035), @actual_name nvarchar(1035),
+		@expected_id int, @actual_id int, @expected_temp bit, @actual_temp bit,
+		@expected_schema nvarchar(max), @actual_schema nvarchar(max), @schema nvarchar(max),
+		@columns nvarchar(max), @projected nvarchar(max), @sql nvarchar(max), @catalog nvarchar(30),
+		@object_id int, @unsupported bit, @different bit, @matches bit, @i int = 1, @context nvarchar(max);
+	EXEC test.get_table_info @message, @expected_table,
+		@expected_name OUTPUT, @expected_id OUTPUT, @expected_temp OUTPUT;
+	EXEC test.get_table_info @message, @actual_table,
+		@actual_name OUTPUT, @actual_id OUTPUT, @actual_temp OUTPUT;
+
+	WHILE @i <= 2
+	BEGIN
+		SET @object_id = CASE WHEN @i = 1 THEN @expected_id ELSE @actual_id END;
+		SET @catalog = CASE WHEN (@i = 1 AND @expected_temp = 1) OR (@i = 2 AND @actual_temp = 1)
+			THEN N'tempdb.sys.columns' ELSE N'sys.columns' END;
+		SET @sql = N'SELECT @schema = STRING_AGG(CONVERT(nvarchar(max), QUOTENAME(name)
+				+ N'' '' + CONVERT(nvarchar(10), system_type_id)
+				+ N'':'' + CONVERT(nvarchar(10), max_length)
+				+ N'':'' + CONVERT(nvarchar(10), precision)
+				+ N'':'' + CONVERT(nvarchar(10), scale)), N'', '') WITHIN GROUP (ORDER BY column_id),
+			@columns = STRING_AGG(CONVERT(nvarchar(max),
+				CASE WHEN system_type_id IN (167,175,231,239) THEN N''CONVERT(nvarchar(max), '' + QUOTENAME(name) + N'')''
+					WHEN system_type_id = 173 THEN N''CONVERT(varbinary(max), '' + QUOTENAME(name) + N'')''
+					ELSE QUOTENAME(name) END
+				+ CASE WHEN system_type_id IN (167,175,231,239) THEN N'' COLLATE DATABASE_DEFAULT'' ELSE N'''' END
+				+ CASE WHEN system_type_id = 165 THEN N'', DATALENGTH('' + QUOTENAME(name) + N'')''
+					WHEN system_type_id = 43 THEN N'', DATEPART(TZOFFSET, '' + QUOTENAME(name) + N'')''
+					ELSE N'''' END),
+				N'', '') WITHIN GROUP (ORDER BY column_id),
+			@unsupported = CONVERT(bit, MAX(CASE WHEN system_type_id IN
+				(36,40,41,42,43,48,52,56,58,59,60,61,62,104,106,108,122,127,165,167,173,175,231,239)
+				THEN 0 ELSE 1 END))
+			FROM ' + @catalog + N' WHERE object_id = @object_id AND is_hidden = 0;';
+		EXEC sys.sp_executesql @sql,
+			N'@object_id int, @schema nvarchar(max) OUTPUT, @columns nvarchar(max) OUTPUT, @unsupported bit OUTPUT',
+			@object_id, @schema OUTPUT, @projected OUTPUT, @unsupported OUTPUT;
+		SET @context = CONCAT(@message, N': table comparison requires supported groupable columns.');
+		EXEC test.assert_equals @context, 0, @unsupported;
+		IF @i = 1
+			SELECT @expected_schema = @schema, @columns = @projected;
+		ELSE
+			SET @actual_schema = @schema;
+		SET @i += 1;
+	END;
+
+	SET @matches = CASE WHEN @expected_schema IS NOT NULL
+		AND CONVERT(varbinary(max), @expected_schema) = CONVERT(varbinary(max), @actual_schema) THEN 1 ELSE 0 END;
+	SET @context = CONCAT(@message, N': table column names, order and types must match.');
+	EXEC test.assert_equals @context, 1, @matches;
+
+	SET @sql = N'SELECT @different = CASE WHEN EXISTS (
+		SELECT ' + @columns + N', COUNT_BIG(*) FROM ' + @expected_name + N' GROUP BY ' + @columns + N'
+		EXCEPT
+		SELECT ' + @columns + N', COUNT_BIG(*) FROM ' + @actual_name + N' GROUP BY ' + @columns + N'
+	) OR EXISTS (
+		SELECT ' + @columns + N', COUNT_BIG(*) FROM ' + @actual_name + N' GROUP BY ' + @columns + N'
+		EXCEPT
+		SELECT ' + @columns + N', COUNT_BIG(*) FROM ' + @expected_name + N' GROUP BY ' + @columns + N'
+	) THEN 1 ELSE 0 END;';
+	EXEC sys.sp_executesql @sql, N'@different bit OUTPUT', @different = @different OUTPUT;
+	SET @message = CONCAT(@message, N': table rows and duplicate counts must match: ', @expected_table, N' / ', @actual_table);
+	EXEC test.assert_equals @message, 0, @different;
+END;
+GO
+
 CREATE OR ALTER PROC [test].[assert_float_equals]
 	@message nvarchar(max),
 	@expected float,
@@ -4302,6 +4530,13 @@ FROM (VALUES
 	, (N'[test].[is_not_null]','FN')
 	, (N'[test].[assert_equals]','P')
 	, (N'[test].[assert_float_equals]','P')
+	, (N'[test].[assert_not_equals]','P')
+	, (N'[test].[assert_like]','P')
+	, (N'[test].[assert_object_exists]','P')
+	, (N'[test].[assert_object_does_not_exist]','P')
+	, (N'[test].[get_table_info]','P')
+	, (N'[test].[assert_empty_table]','P')
+	, (N'[test].[assert_equals_table]','P')
 	, (N'[test].[log]','P')
 	, (N'[test].[throw]','P')
 	, (N'[test].[run]','P')

@@ -10,6 +10,9 @@ IF OBJECT_ID(N'tempdb..#test_vectors') IS NOT NULL
 
 DECLARE @signature nvarchar(max), @formatted nvarchar(max),
     @previous_scope sql_variant = SESSION_CONTEXT(N'ttest:vectors:scope');
+DECLARE @alias_cases TABLE (
+    left_value nvarchar(max), right_value nvarchar(max), expected bit, actual bit
+);
 DECLARE @parameters TABLE (
     object_name sysname, position int, name sysname, type_name sysname,
     max_length smallint, is_output bit
@@ -27,6 +30,23 @@ INSERT @parameters VALUES
     (N'set_registration_scope', 1, N'@scope', N'nvarchar', -1, 0),
     (N'clear_registrations', 1, N'@test_name', N'nvarchar', -1, 0),
     (N'is_float_equal', 3, N'@tolerance', N'float', 8, 0);
+
+INSERT @parameters VALUES
+    (N'assert_not_equals', 1, N'@message', N'nvarchar', -1, 0),
+    (N'assert_not_equals', 2, N'@expected', N'nvarchar', -1, 0),
+    (N'assert_not_equals', 3, N'@actual', N'nvarchar', -1, 0),
+    (N'assert_like', 1, N'@message', N'nvarchar', -1, 0),
+    (N'assert_like', 2, N'@expected_pattern', N'nvarchar', -1, 0),
+    (N'assert_like', 3, N'@actual', N'nvarchar', -1, 0),
+    (N'assert_object_exists', 1, N'@message', N'nvarchar', -1, 0),
+    (N'assert_object_exists', 2, N'@object_name', N'nvarchar', 1552, 0),
+    (N'assert_object_does_not_exist', 1, N'@message', N'nvarchar', -1, 0),
+    (N'assert_object_does_not_exist', 2, N'@object_name', N'nvarchar', 1552, 0),
+    (N'assert_empty_table', 1, N'@message', N'nvarchar', -1, 0),
+    (N'assert_empty_table', 2, N'@table_name', N'nvarchar', 1552, 0),
+    (N'assert_equals_table', 1, N'@message', N'nvarchar', -1, 0),
+    (N'assert_equals_table', 2, N'@expected_table', N'nvarchar', 1552, 0),
+    (N'assert_equals_table', 3, N'@actual_table', N'nvarchar', 1552, 0);
 
 -- Arrange
 --N/A
@@ -51,15 +71,31 @@ IF OBJECT_ID(N'test.set_scope') IS NOT NULL OR OBJECT_ID(N'test.reset') IS NOT N
     OR OBJECT_ID(N'[tests].[test.assert_schema_equals]') IS NOT NULL
     OR OBJECT_ID(N'[tests].[test.assert_query_schemas_equal]', N'P') IS NULL
     THROW 51091, 'Retired API names remain installed.', 1;
-IF (SELECT COUNT(*) FROM sys.procedures WHERE schema_id = SCHEMA_ID(N'test')) <> 17
+IF (SELECT COUNT(*) FROM sys.procedures WHERE schema_id = SCHEMA_ID(N'test')) <> 24
     OR (SELECT COUNT(*) FROM sys.objects WHERE schema_id = SCHEMA_ID(N'test') AND type = 'FN') <> 9
     OR (SELECT COUNT(*) FROM sys.views WHERE schema_id = SCHEMA_ID(N'test')) <> 2
     THROW 51091, 'The public API module inventory changed.', 1;
 IF test.is_equal(N'01', N'1') IS DISTINCT FROM 1
-    OR test.is_equals(N'01', N'1') IS DISTINCT FROM 1
     OR test.is_float_equal(1, 1.125, 0.125) IS DISTINCT FROM 1
     OR test.is_float_equal(1, 1.125, 0.1) IS DISTINCT FROM 0
-    THROW 51091, 'Canonical predicates or the equality compatibility alias changed behavior.', 1;
+    THROW 51091, 'Canonical equality or float predicates changed behavior.', 1;
+
+-- Arrange
+INSERT @alias_cases (left_value, right_value, expected) VALUES
+    (N'01', N'1', 1),
+    (NULL, NULL, 1),
+    (NULL, N'', 0),
+    (N'', NULL, 0),
+    (N'left', N'right', 0),
+    (N'{"a":1,"b":2}', N'{"b":2,"a":1}', 1),
+    (N'[1,2]', N'[2,1]', 0);
+
+-- Act
+UPDATE @alias_cases SET actual = test.is_equals(left_value, right_value);
+
+-- Assert
+IF EXISTS (SELECT 1 FROM @alias_cases WHERE actual IS DISTINCT FROM expected)
+    THROW 51091, 'Equality compatibility alias changed behavior on NULLs, mismatches or JSON.', 1;
 
 -- Arrange
 SET @signature = NULL;

@@ -35,6 +35,11 @@ Do not remove WHERE clauses or rewrite contexts merely to fit a simpler template
 | Requirement | API |
 |---|---|
 | Scalar value or ordered JSON comparison | `test.assert_equals` |
+| Values must differ under the same equality rules | `test.assert_not_equals` |
+| SQL LIKE pattern match | `test.assert_like` |
+| Database object exists / does not exist | `test.assert_object_exists` / `test.assert_object_does_not_exist` |
+| Existing table/view contains no rows | `test.assert_empty_table` |
+| Tables/views have matching columns and unordered duplicate-aware rows | `test.assert_equals_table` |
 | FLOAT comparison with an explicit absolute tolerance | `test.assert_float_equals` |
 | SQL NULL or non-NULL | `test.assert_null` / `test.assert_not_null` |
 | Two queries have matching column names, order and types | `test.assert_query_schemas_equal` |
@@ -50,6 +55,10 @@ For NULL assertions, use the explicit binary conversion shown in the recipe.
 it is not byte-exact equality. Read its limits before testing text or decimal precision.
 
 Schema equality does not verify values, row counts, nullability or collation.
+Table equality groups supported scalar columns with duplicate counts; it accepts
+current-database user tables/views and SQL Server caller #temp tables, not arbitrary query strings.
+It uses SQL text collation/padding rules. Read the API's unsupported-type list and
+use persistent user tables/views on Fabric; table assertions reject #temp inputs.
 Use both schema and result assertions when a transformation must preserve or change
 metadata and produce correct values; a same-type REPLACE needs the value check.
 
@@ -151,7 +160,7 @@ run the existing harness with an explicitly supplied endpoint:
 .\tests\regression\run-regression-tests.ps1 -Server '<server>' -MutationChecks
 ```
 
-It creates and drops only its own fresh database. Do not substitute a shared database,
+It creates and drops only its two fresh owned databases. Do not substitute a shared database,
 reuse an existing database, or run destructive setup there. Fabric-only operators
 require a Fabric endpoint; without one, distinguish definition/input checks from
 actual execution. Documentation-only changes need documentation/skill validation,
