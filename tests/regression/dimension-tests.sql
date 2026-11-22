@@ -370,19 +370,28 @@ BEGIN TRY
 	EXEC test.dimension @target, N'@who', @values;
 	SET @values = NULL;
 	TRUNCATE TABLE #dt_seen;
+	TRUNCATE TABLE #dt_log;
 	UPDATE #dt_control SET callbacks = 0;
 	SET @code = 0;
 
 	-- Act
 	BEGIN TRY
 		EXEC test.run @target, @before_each_sql = N'UPDATE #dt_control SET callbacks += 1;',
+			@after_each_sql = N'UPDATE #dt_control SET callbacks += 1;',
+			@before_all_sql = N'INSERT #dt_log SELECT COALESCE(MAX(seq), 0) + 1, N''before_all'', NULL FROM #dt_log;',
+			@after_all_sql = N'INSERT #dt_log SELECT COALESCE(MAX(seq), 0) + 1, N''after_all'', NULL FROM #dt_log;',
 			@log_proc_name = N'test.dt_logger';
 	END TRY
 	BEGIN CATCH SET @code = ERROR_NUMBER(); END CATCH;
 
 	-- Assert
 	IF @code <> 515 OR (SELECT callbacks FROM #dt_control) <> 0 OR EXISTS (SELECT 1 FROM #dt_seen)
-		THROW 51091, 'Oversized generated arguments reached a callback or test.', 1;
+		OR (SELECT COUNT(*) FROM #dt_log WHERE message = N'before_all') <> 1
+		OR (SELECT COUNT(*) FROM #dt_log WHERE message = N'after_all') <> 1
+		OR (SELECT MIN(seq) FROM #dt_log WHERE message = N'before_all')
+			>= (SELECT MIN(seq) FROM #dt_log WHERE message = N'after_all')
+		OR @@TRANCOUNT <> 0
+		THROW 51091, 'Oversized generated arguments skipped suite cleanup or reached a case.', 1;
 	EXEC test.clear_all_registrations;
 	INSERT #dt_report VALUES ('shared generated-argument size limit aborts before invocation', 'PASS');
 

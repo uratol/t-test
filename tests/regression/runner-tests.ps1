@@ -43,6 +43,25 @@ $procedures = [ordered]@{
     "[$schema].[literal%_]]quoted]" = "AS INSERT #runner_script_audit VALUES ('literal');"
     "[$schema].[vector@case]" = "@n int = 0 AS INSERT #runner_script_audit VALUES (CONCAT('v', @n));"
     "[$failureSchema].[lifecycle@failure]" = "AS BEGIN INSERT #runner_script_audit VALUES ('body_failure'); THROW 70001, 'Unit-test fail: lifecycle body failure', 1; END;"
+    "[$failureSchema].[lifecycle@logger]" = @"
+@message nvarchar(max) = NULL, @data nvarchar(max) = NULL,
+@severity nvarchar(8) = N'debug',
+@p1 sql_variant = NULL, @p2 sql_variant = NULL, @p3 sql_variant = NULL, @p4 sql_variant = NULL,
+@p1_str nvarchar(max) = NULL, @p2_str nvarchar(max) = NULL,
+@p3_str nvarchar(max) = NULL, @p4_str nvarchar(max) = NULL,
+@proc_id int = NULL, @rowcount int = NULL
+AS
+BEGIN
+    IF EXISTS (SELECT 1 FROM #runner_logger_control
+        WHERE (mode = N'start' AND @message LIKE N'Start exec%')
+            OR (mode = N'completed' AND @message LIKE N'Completed exec%'))
+    BEGIN
+        INSERT #runner_script_audit VALUES
+            (CASE WHEN @message LIKE N'Start exec%' THEN N'logger_start' ELSE N'logger_completed' END);
+        THROW 51064, 'lifecycle logger failure', 1;
+    END;
+END;
+"@
     "[$otherSchema].[sys.objects@a]" = "AS INSERT #runner_script_audit VALUES ('wrong_schema');"
     "[$bracketSchema].[own]" = "AS INSERT #runner_script_audit VALUES ('bracket');"
     "[$trapSchema].[victim]" = "AS INSERT #runner_script_audit VALUES ('trap');"
@@ -279,6 +298,36 @@ EXEC test.run @test_names=$vectorTarget,
         @('before_each','after_each','after_all') 51061 '%before_each failure%'
     Assert-Lifecycle "EXEC test.run @test_names=$vectorTarget, @before_each_sql=$(Sql-Literal $badBeforeEach), @after_each_sql=$(Sql-Literal $badAfterEach), @after_all_sql=$(Sql-Literal $badAfterAll);" `
         @('before_each','after_each','after_all') 51061 '%before_each failure%'
+    $badSecondBeforeEach = $beforeEach + @"
+ IF (SELECT COUNT(*) FROM #runner_script_audit WHERE marker = N'before_each') = 2
+ BEGIN
+     BEGIN TRAN;
+     THROW 51061, 'lifecycle second before_each failure', 1;
+ END;
+"@
+    Assert-Lifecycle "EXEC test.run @test_names=$staticTarget, @before_all_sql=$(Sql-Literal $beforeAll), @before_each_sql=$(Sql-Literal $badSecondBeforeEach), @after_each_sql=$(Sql-Literal $afterEach), @after_all_sql=$(Sql-Literal $afterAll);" `
+        @('before_all','before_each','a','after_each','before_each','after_each','after_all') 51061 '%second before_each failure%'
+
+    $loggerCaseSetup = @"
+CREATE TABLE #test_vectors (
+    procedure_name varchar(2048) COLLATE Latin1_General_100_BIN2_UTF8 NOT NULL,
+    parameters varchar(max) COLLATE Latin1_General_100_BIN2_UTF8 NOT NULL);
+CREATE TABLE #runner_logger_control (mode nvarchar(16));
+EXEC test.set_registration_scope N'session';
+EXEC test.vector $vectorTarget, N'1';
+"@
+    Assert-Lifecycle @"
+$loggerCaseSetup
+INSERT #runner_logger_control VALUES (N'start');
+EXEC test.run @test_names=$vectorTarget, $hookArguments,
+    @log_proc_name=N'[$failureSchema].[lifecycle@logger]';
+"@ @('before_all','before_each','logger_start','after_each','after_all') 51064 '%lifecycle logger failure%'
+    Assert-Lifecycle @"
+$loggerCaseSetup
+INSERT #runner_logger_control VALUES (N'completed');
+EXEC test.run @test_names=$vectorTarget, $hookArguments,
+    @log_proc_name=N'[$failureSchema].[lifecycle@logger]';
+"@ @('before_all','before_each','v1','after_each','logger_completed','after_all') 51064 '%lifecycle logger failure%'
     Assert-Lifecycle "EXEC test.run @test_names=$vectorTarget, @after_each_sql=$(Sql-Literal $badAfterEach), @after_all_sql=$(Sql-Literal $afterAll);" `
         @('v0','after_each','after_all') 51062 '%each cleanup failure%'
     Assert-Lifecycle "EXEC test.run @test_names=$vectorTarget, @after_all_sql=$(Sql-Literal $badAfterAll);" `
@@ -291,7 +340,7 @@ EXEC test.run @test_names=$vectorTarget,
         @('body_failure','after_each','after_all') 70000 '%lifecycle body failure%'
     Assert-Lifecycle "EXEC test.run @test_names=N'[$schema].[vector@case]|[$schema].[vector@case]', @after_each_sql=$(Sql-Literal $afterEach), @after_all_sql=$(Sql-Literal $afterAll);" `
         @('v0','after_each','v0','after_each','after_all') 50000 '%Duplicate test result%'
-    Write-Output 'Runner checks passed: selectors, registration/package compatibility and 16 ordered lifecycle scenarios with failure cleanup.'
+    Write-Output 'Runner checks passed: selectors, registration/package compatibility and 19 ordered lifecycle scenarios with failure cleanup.'
 }
 finally {
     if ($owned) {
