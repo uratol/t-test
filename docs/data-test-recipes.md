@@ -5,8 +5,13 @@ A data test is a parameterized test procedure with explicit vectors registered b
 values. Choose vectors when inputs and expectations belong together rather than
 forming independent domains.
 
+Choose the dedicated assertion from [assertion recipes](assertion-recipes.md);
+vectors supply inputs, not a reason to replace assertions with plain comparisons.
+
 Related pages: [static tests](static-test-recipes.md),
 [dimension tests](dimension-test-recipes.md), and [vector API](api.md#testvector).
+See [mixed cases](runner-recipes.md#add-vectors-to-dimension-combinations) and
+[connection scope](runner-recipes.md#choose-global-or-session-registrations).
 
 ## Before you start
 

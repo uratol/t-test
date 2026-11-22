@@ -5,8 +5,13 @@ behavior, a boundary, or a query contract with fixed inputs. These recipes use
 built-in functions, require no application tables, and follow Arrange / Act / Assert
 (AAA).
 
+See [all fourteen assertion examples](assertion-recipes.md) first. Prefer a dedicated
+assertion in Assert over a manual IF/THROW check or an equality comparison of bits.
+
 Related pages: [data-driven tests](data-test-recipes.md),
 [dimension tests](dimension-test-recipes.md), and the [API reference](api.md).
+For static rules over existing table data rather than fixed built-in inputs, see
+[domain validation recipes](domain-validation-recipes.md).
 
 ## Before you start
 
@@ -295,10 +300,12 @@ assertion, so combine it with recipe 5 when both contracts matter.
 
 ## Assertion coverage and cleanup
 
-These are usage recipes, not a substitute for the framework's own regression suite.
-Together they demonstrate all eight assertion procedures:
+These six complete tests demonstrate eight assertions.
+[Assertion recipes](assertion-recipes.md) show all fourteen directly, including safe
+table fixtures. This is a usage index, not measured test coverage or a replacement
+for the framework regression suite.
 
-| Assertion | Recipe |
+| Assertion | Example |
 |---|---|
 | `assert_equals` | 1 and 2 |
 | `assert_null`, `assert_not_null` | 2 |
@@ -306,6 +313,12 @@ Together they demonstrate all eight assertion procedures:
 | `assert_error` and the `fail_no_error` helper | 4 |
 | `assert_resultset_equals` | 5 |
 | `assert_schema_signature`, `assert_query_schemas_equal` | 6 |
+| `assert_not_equals` | [Scalar examples](assertion-recipes.md#values-patterns-and-float) |
+| `assert_like` and SQL `NOT LIKE` | [LIKE](assertion-recipes.md#values-patterns-and-float), [NOT LIKE](assertion-recipes.md#when-no-dedicated-assertion-exists) |
+| `assert_object_exists` | [Table fixtures](assertion-recipes.md#objects-empty-tables-and-table-data) |
+| `assert_object_does_not_exist` | [Table fixtures](assertion-recipes.md#objects-empty-tables-and-table-data) |
+| `assert_empty_table` | [Table fixtures](assertion-recipes.md#objects-empty-tables-and-table-data) |
+| `assert_equals_table` | [Table fixtures](assertion-recipes.md#objects-empty-tables-and-table-data) |
 
 Procedures remain installed and are included in an unfiltered `test.run`. They have
 no registrations. To remove just these recipes:

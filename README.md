@@ -3,10 +3,15 @@
 A **lightweight, pure‑T‑SQL unit‑testing framework** for SQL Server. Drop‑in installation, zero external dependencies, CI‑friendly output.
 
 For signatures and examples, see the [API reference](docs/api.md).
+Start with [all fourteen assertion examples](docs/assertion-recipes.md):
+prefer a dedicated `test.assert_*` call over a plain comparison or manual failure check.
 
 For complete Arrange / Act / Assert recipes, see
 [static tests](docs/static-test-recipes.md), [data-driven vector tests](docs/data-test-recipes.md),
-and [dimension tests](docs/dimension-test-recipes.md).
+[dimension tests](docs/dimension-test-recipes.md), and
+[table business rules](docs/domain-validation-recipes.md).
+For naming, private-helper grouping, suites, selectors and logger customization,
+see [discovery and runner recipes](docs/runner-recipes.md).
 
 For the Fabric-oriented refactoring, see [Behavior changes](CHANGES.md), including
 intentional compatibility changes, bug fixes and verification limits.
@@ -34,6 +39,8 @@ SELECT-star samples need the updated package to call `test.assert_query_schemas_
 
 * **100 % T‑SQL** – no CLR, PowerShell or external test runner required.
 * **Self‑discovering tests**: every procedure in the `tests` schema is a test.
+* **Selectable suites and extensible output** - use dedicated test schemas, name
+  patterns, exclusions and a custom logger; see [runner recipes](docs/runner-recipes.md).
 * **Rich assertions**:
 
   * smart equality (ordered recordsets, `NULL`, numbers, JSON)
@@ -566,6 +573,11 @@ skips object-existence checks for this form; schema-qualified names retain their
 existing checks. No default target schema is assigned, and dots after `@` belong to
 the action. Conceptual tests run normally under container `@test_schemas` filters; they have
 no object schema to match `@tested_object_schemas`.
+
+For complete `DimCustomer` table checks, see
+[domain validation recipes](docs/domain-validation-recipes.md). For physical naming,
+optional actions and private-helper grouping, see
+[discovery and runner recipes](docs/runner-recipes.md).
 
 [install-stdev-tests.sql](tests/samples/stdev/install-stdev-tests.sql) registers 27
 additional such tests. Rerunning it replaces its legacy

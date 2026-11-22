@@ -6,10 +6,16 @@ and two discovery views. See [README](../README.md) for installation and platfor
 Call scalar functions with `SET` or `SELECT`, procedures with `EXEC`, and the views
 with `SELECT ... FROM`. Function signatures below show types and defaults; example
 blocks are separate batches to run after installation.
+Prefer dedicated `test.assert_*` procedures for expectations, not plain comparison
+results or manual `IF ... THROW` checks. See [all assertion examples](assertion-recipes.md).
 
 For complete AAA examples and registration/cleanup recipes, see
 [static tests](static-test-recipes.md), [data tests](data-test-recipes.md), and
 [dimension tests](dimension-test-recipes.md).
+For `object@action` checks over table business rules, see
+[domain validation recipes](domain-validation-recipes.md).
+For naming, private-helper grouping, suites, selectors and custom output, see
+[discovery and runner recipes](runner-recipes.md).
 
 On SQL Server, installation, registration, reset and test runs require `ROWCOUNT 0`.
 If changed, issue `SET ROWCOUNT 0` directly in the calling batch beforehand.
@@ -201,6 +207,17 @@ previews. Failure diagnostics limit caller context to 200 characters.
 ```sql
 EXEC test.assert_like N'Expected prefix', N'Customer%', N'Customer 42';
 EXEC test.assert_like N'Literal underscore', N'customer[_]id', N'customer_id';
+```
+
+There is no `test.assert_not_like`. Use a SQL predicate with an existing assertion:
+
+- `CASE` converts `NOT LIKE` to a bit; ELSE 0 also rejects NULL.
+- `test.assert_equals` requires the predicate to be true.
+
+```sql
+DECLARE @name nvarchar(100) = N'customer_id', @has_no_spaces bit;
+SET @has_no_spaces = CASE WHEN @name NOT LIKE N'% %' THEN 1 ELSE 0 END;
+EXEC test.assert_equals N'Name must not contain spaces', 1, @has_no_spaces;
 ```
 
 ### test.assert_object_exists
@@ -852,33 +869,33 @@ the procedure before registering arguments, then clears only its own cases. Repe
 the block executes two cases without adding duplicates or clearing shipped POWER vectors.
 
 ```sql
-CREATE OR ALTER PROC [tests].[test.assert_equals@vector_example]
-    @expected nvarchar(max), @actual nvarchar(max)
+CREATE OR ALTER PROC [tests].[abs@vector_example]
+    @input int, @expected int
 AS
 BEGIN
     SET NOCOUNT ON;
-    DECLARE @equal bit;
+    DECLARE @actual int;
 
     -- Arrange
     --N/A
 
     -- Act
-    SET @equal = test.is_equal(@expected, @actual);
+    SET @actual = ABS(@input);
 
     -- Assert
-    EXEC test.assert_equals N'Vector predicate must report equality', 1, @equal;
+    EXEC test.assert_equals N'ABS must return the expected magnitude', @expected, @actual;
 END;
 GO
 
 EXEC test.set_registration_scope @scope = N'global';
-EXEC test.clear_registrations @test_name = N'[tests].[test.assert_equals@vector_example]';
+EXEC test.clear_registrations @test_name = N'[tests].[abs@vector_example]';
 EXEC test.vector
-    @test_name = N'[tests].[test.assert_equals@vector_example]',
-    @arguments_sql = N'1, 1';
+    @test_name = N'[tests].[abs@vector_example]',
+    @arguments_sql = N'-7, 7';
 EXEC test.vector
-    @test_name = N'[tests].[test.assert_equals@vector_example]',
+    @test_name = N'[tests].[abs@vector_example]',
     @arguments_sql = N'NULL, NULL';
-EXEC test.run @test_names = N'[tests].[test.assert_equals@vector_example]';
+EXEC test.run @test_names = N'[tests].[abs@vector_example]';
 ```
 
 Installation creates the global table if absent, using the same ordinary DDL on both
@@ -960,7 +977,7 @@ The `@test_name nvarchar(max)` argument is required:
 this example uses the procedure created in the [vector example](#testvector).
 
 ```sql
-EXEC test.clear_registrations @test_name = N'[tests].[test.assert_equals@vector_example]';
+EXEC test.clear_registrations @test_name = N'[tests].[abs@vector_example]';
 ```
 
 The name must resolve to a schema-qualified discovered test in this database, as for
@@ -1056,6 +1073,13 @@ Default discovery view over every procedure in the `tests` schema. It parses nam
 `[tests].[dbo.Customer@insert]` into tested object `[dbo].[Customer]` and action
 `insert`. Conceptual tests can use `object@action` without an object schema.
 
+For physical targets, `@action` is optional: `[tests].[dbo.Customer]` has target
+`[dbo].[Customer]` and NULL `tested_action`. Conceptual names require nonempty object
+and action parts under the bundled naming validator; their target schema/full name
+are NULL. The first `@` separates object from action; later dots or `@` belong to
+the action. The validator checks physical-object existence separately, not as an
+automatic precheck for every targeted `test.run`.
+
 **Syntax**
 
 ```sql
@@ -1085,3 +1109,13 @@ parsed columns as `test.test`, plus `test_proc_schema_name` and `test_proc_id`, 
 visible stored procedures. Discovery alone does not classify an application procedure as
 a test: default execution still selects only `tests`; other containers require an explicit
 schema or name/pattern selection. Only select schemas that contain test procedures.
+
+`tested_object_main_schema_name` normally equals `tested_object_schema_name`.
+For the literal target schema `private`, it instead uses
+`PARSENAME(tested_object_name, 2)`. For example,
+`[tests].[private.dbo.NormalizeEmail@valid]` has physical target
+`[private].[dbo.NormalizeEmail]`, target schema `private`, target name
+`dbo.NormalizeEmail`, and main schema `dbo`. Without a parseable owner prefix, the
+main schema is NULL. The runner's tested-object schema filters and report grouping
+use this main schema; container selection still uses `test_proc_schema_name`.
+See [private-helper grouping](runner-recipes.md#group-private-helpers-by-their-owner-schema).

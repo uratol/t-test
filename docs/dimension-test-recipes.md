@@ -5,8 +5,13 @@ are registered with `test.dimension`. The runner executes every combination.
 Choose dimensions when every cross-combination is meaningful; use
 [data vectors](data-test-recipes.md) when each input needs its own expected output.
 
+Choose the dedicated assertion from [assertion recipes](assertion-recipes.md);
+dimension generation does not change which assertion proves the contract.
+
 Related pages: [static tests](static-test-recipes.md) and
 [dimension API](api.md#testdimension).
+For adding explicit vectors to a dimension product, see
+[runner recipes](runner-recipes.md#add-vectors-to-dimension-combinations).
 
 ## Before you start
 
