@@ -1056,7 +1056,58 @@ if @inserted = 0
 GO
 
 CREATE OR ALTER proc [test].[clear_registrations]
-  @test_name nvarchar(max) = null
+  @test_name nvarchar(max)
+as
+
+set nocount on
+
+if @test_name is null
+	exec test.throw @message = N'Test name is required. Use test.clear_all_registrations for an all-tests reset.';
+
+declare @scope nvarchar(4000) = N'global'
+if cast(serverproperty('EngineEdition') as int) <> 11
+	exec sys.sp_executesql N'SELECT @scope = CONVERT(nvarchar(4000), SESSION_CONTEXT(N''ttest:vectors:scope''));',
+		N'@scope nvarchar(4000) OUTPUT', @scope = @scope output
+if @scope is null set @scope = N'global'
+if not (
+	(@scope collate Latin1_General_100_BIN2 = N'session' and datalength(@scope) = 14)
+	or (@scope collate Latin1_General_100_BIN2 = N'global' and datalength(@scope) = 12))
+	exec test.throw @message = N'Vector scope must be exactly session or global.';
+
+declare @canonical_name nvarchar(max)
+if parsename(@test_name, 2) is not null
+	and parsename(@test_name, 3) is null and parsename(@test_name, 4) is null
+	select @canonical_name = test_proc_full_name
+	from test.test_procedures
+	where object_id(test_proc_full_name) = object_id(@test_name)
+		and test_proc_schema_name <> N'test'
+if @canonical_name is null
+	exec test.throw @message = N'Reset test must be a schema-qualified discovered test in this database.';
+
+declare @table_name nvarchar(128) = case when @scope = N'session'
+		then N'#test_vectors' else N'[test].[test_vectors]' end
+	, @table_id int = case when @scope = N'session'
+		then object_id(N'tempdb..#test_vectors') else object_id(N'[test].[test_vectors]', N'U') end
+	, @sql nvarchar(max)
+
+if @table_id is not null begin
+	set @sql = N'DELETE FROM ' + @table_name + N'
+		WHERE CONVERT(nvarchar(max), procedure_name) COLLATE Latin1_General_100_BIN2 = @name COLLATE Latin1_General_100_BIN2;'
+	exec sys.sp_executesql @sql, N'@name nvarchar(max)', @name = @canonical_name
+end
+
+set @table_name = case when @scope = N'session'
+	then N'#test_dimension_values' else N'[test].[test_dimension_values]' end
+set @table_id = case when @scope = N'session'
+	then object_id(N'tempdb..#test_dimension_values') else object_id(N'[test].[test_dimension_values]', N'U') end
+if @table_id is not null begin
+	set @sql = N'DELETE FROM ' + @table_name + N'
+		WHERE CONVERT(nvarchar(max), procedure_name) COLLATE Latin1_General_100_BIN2 = @name COLLATE Latin1_General_100_BIN2;'
+	exec sys.sp_executesql @sql, N'@name nvarchar(max)', @name = @canonical_name
+end
+GO
+
+CREATE OR ALTER proc [test].[clear_all_registrations]
 as
 
 set nocount on
@@ -1071,18 +1122,6 @@ if not (
 	or (@scope collate Latin1_General_100_BIN2 = N'global' and datalength(@scope) = 12))
 	exec test.throw @message = N'Vector scope must be exactly session or global.';
 
-declare @canonical_name nvarchar(max)
-if @test_name is not null begin
-	if parsename(@test_name, 2) is not null
-		and parsename(@test_name, 3) is null and parsename(@test_name, 4) is null
-		select @canonical_name = test_proc_full_name
-		from test.test_procedures
-		where object_id(test_proc_full_name) = object_id(@test_name)
-			and test_proc_schema_name <> N'test'
-	if @canonical_name is null
-		exec test.throw @message = N'Reset test must be a schema-qualified discovered test in this database.';
-end
-
 declare @table_name nvarchar(128) = case when @scope = N'session'
 		then N'#test_vectors' else N'[test].[test_vectors]' end
 	, @table_id int = case when @scope = N'session'
@@ -1090,21 +1129,16 @@ declare @table_name nvarchar(128) = case when @scope = N'session'
 	, @sql nvarchar(max)
 
 if @table_id is not null begin
-	set @sql = N'DELETE FROM ' + @table_name
-		+ case when @test_name is null then N';' else N'
-		WHERE CONVERT(nvarchar(max), procedure_name) COLLATE Latin1_General_100_BIN2 = @name COLLATE Latin1_General_100_BIN2;' end
-	exec sys.sp_executesql @sql, N'@name nvarchar(max)', @name = @canonical_name
+	set @sql = N'DELETE FROM ' + @table_name + N';'
+	exec sys.sp_executesql @sql
 end
-
 set @table_name = case when @scope = N'session'
 	then N'#test_dimension_values' else N'[test].[test_dimension_values]' end
 set @table_id = case when @scope = N'session'
 	then object_id(N'tempdb..#test_dimension_values') else object_id(N'[test].[test_dimension_values]', N'U') end
 if @table_id is not null begin
-	set @sql = N'DELETE FROM ' + @table_name
-		+ case when @test_name is null then N';' else N'
-		WHERE CONVERT(nvarchar(max), procedure_name) COLLATE Latin1_General_100_BIN2 = @name COLLATE Latin1_General_100_BIN2;' end
-	exec sys.sp_executesql @sql, N'@name nvarchar(max)', @name = @canonical_name
+	set @sql = N'DELETE FROM ' + @table_name + N';'
+	exec sys.sp_executesql @sql
 end
 GO
 
@@ -1116,8 +1150,11 @@ CREATE OR ALTER proc [test].[run]
 , @max_failures int = null
 , @before_each_sql nvarchar(max) = null
 , @log_proc_name nvarchar(256) = null
-, @test_object_schemas nvarchar(max) = null
-, @exclude_test_object_schemas nvarchar(max) = null
+, @tested_object_schemas nvarchar(max) = null
+, @exclude_tested_object_schemas nvarchar(max) = null
+, @after_each_sql nvarchar(max) = null
+, @before_all_sql nvarchar(max) = null
+, @after_all_sql nvarchar(max) = null
 as
 
 set nocount on
@@ -1224,10 +1261,10 @@ where (t.test_proc_id is null or (
 			where trim(s.value) = t.test_proc_schema_name))
 	and not exists (select 1 from string_split(@exclude_test_schemas, ',') s
 		where trim(s.value) = t.test_proc_schema_name)
-	and (@test_object_schemas is null or exists (
-		select 1 from string_split(@test_object_schemas, ',') s
+	and (@tested_object_schemas is null or exists (
+		select 1 from string_split(@tested_object_schemas, ',') s
 		where trim(s.value) = t.tested_object_main_schema_name))
-	and not exists (select 1 from string_split(@exclude_test_object_schemas, ',') s
+	and not exists (select 1 from string_split(@exclude_tested_object_schemas, ',') s
 		where trim(s.value) = t.tested_object_main_schema_name)))
 	and not exists (select 1 from matches m
 		where m.kind = N'exclude' and m.test_proc_id = t.test_proc_id);
@@ -1282,6 +1319,10 @@ declare @test_no bigint = 0
 	, @main_schema nvarchar(max)
 	, @is_registered bit
 	, @stop bit = 0
+	, @all_started bit = 0
+	, @after_each_attempted bit = 0
+	, @legacy_error_message nvarchar(128)
+	, @legacy_error_state tinyint
 
 create table #test_run_dimension_values (
 	procedure_name varchar(2048) collate Latin1_General_100_BIN2_UTF8 not null,
@@ -1381,10 +1422,31 @@ while @test_no < @test_count begin
 	set @planned_count += @procedure_count
 	set @test_no += 1
 end
+begin try
+if @planned_count > 0 begin
+	set @all_started = 1
+	if @before_all_sql is not null
+		exec sys.sp_executesql @stmt = @before_all_sql
+end
+end try
+begin catch
+	if @@trancount > 0 rollback;
+	if @all_started = 1 and @after_all_sql is not null begin
+		begin try
+			exec sys.sp_executesql @stmt = @after_all_sql
+		end try
+		begin catch
+			if @@trancount > 0 rollback;
+			print concat(N'WARNING: after_all_sql cleanup failed: ', error_message());
+		end catch
+	end;
+	throw;
+end catch
 while @phase <= 2 and @stop = 0 begin
 set @test_no = 0
 
 while @test_no < @test_count begin
+	begin try
 	select @full_proc_name = test_proc_full_name, @display_name = display_name, @main_schema = main_schema
 	from openjson(@test_list, concat('$[', @test_no, ']'))
 		with (test_proc_full_name nvarchar(max), display_name nvarchar(max), main_schema nvarchar(max))
@@ -1448,6 +1510,20 @@ while @test_no < @test_count begin
 	end
 	set @case_count = (select count_big(*) from #test_run_cases)
 	set @case_no = 0
+	end try
+	begin catch
+		if @@trancount > 0 rollback;
+		if @all_started = 1 and @after_all_sql is not null begin
+			begin try
+				exec sys.sp_executesql @stmt = @after_all_sql
+			end try
+			begin catch
+				if @@trancount > 0 rollback;
+				print concat(N'WARNING: after_all_sql cleanup failed: ', error_message());
+			end catch
+		end;
+		throw;
+	end catch
 
 	while @case_no < @case_count begin
 		set @case_no += 1
@@ -1461,10 +1537,13 @@ while @test_no < @test_count begin
 			exec test.throw @message = N'Case invocation count exceeds BIGINT.';
 		set @invocation_no += 1
 
+	set @after_each_attempted = 0
+	set @legacy_error_message = null
+	begin try
 	if @before_each_sql is not null begin
 		begin try
 			exec sys.sp_executesql @stmt = @before_each_sql
-			exec @log_proc_name @message = 'Call callbeck before test running', @data = @before_each_sql, @rowcount = @@rowcount, @proc_id = @proc_id
+			exec @log_proc_name @message = 'Before each test case', @data = @before_each_sql, @rowcount = @@rowcount, @proc_id = @proc_id
 		end try
 		begin catch
 			if @@trancount > 0 rollback;
@@ -1558,18 +1637,20 @@ Running ' + @full_proc_name
 
 		if @full_proc_name is null
 		begin
-			if @has_cases = 1
+			if @has_cases = 1 or @after_each_sql is not null or @after_all_sql is not null
 				throw 50000, 'Test name cannot be NULL', 2;
-			raiserror('Test name cannot be NULL', 16, 2);
+			set @legacy_error_message = N'Test name cannot be NULL'
+			set @legacy_error_state = 2
 		end
 		else if exists(select 1 from openjson(@results)
 			with (test_name nvarchar(max), selection_entry_index bigint)
 			where test_name collate Latin1_General_100_BIN2 = @full_proc_name collate Latin1_General_100_BIN2
 				and selection_entry_index <> @test_no)
 		begin
-			if @has_cases = 1
+			if @has_cases = 1 or @after_each_sql is not null or @after_all_sql is not null
 				throw 50000, 'Duplicate test result', 1;
-			raiserror('Duplicate test result', 14, 1);
+			set @legacy_error_message = N'Duplicate test result'
+			set @legacy_error_state = 1
 		end
 		else
 			set @results = json_modify(@results, 'append $', json_query(json_object(
@@ -1591,7 +1672,7 @@ Running ' + @full_proc_name
 
 		set @log_message = concat('[FAIL] Duration ',
 			cast(@duration_millis / 1000.0 as decimal(12, 1)), 'sec %1: %2')
-		if @is_registered = 0 begin
+		if @is_registered = 0 and @legacy_error_message is null begin
 			begin try
 				exec @log_proc_name @message = @log_message, @p1_str = @full_proc_name, @p2_str = @fail_message, @proc_id = @test_proc_id, @severity = 'error'
 			end try
@@ -1601,12 +1682,31 @@ Running ' + @full_proc_name
 			end catch
 		end
 
-		if @max_failures > 0 begin
+		if @max_failures > 0 and @legacy_error_message is null begin
 			set @max_failures -= 1
 			if @max_failures = 0
 				set @stop = 1
 		end
 	end catch
+
+	if @after_each_sql is not null begin
+		set @after_each_attempted = 1
+		begin try
+			exec sys.sp_executesql @stmt = @after_each_sql
+		end try
+		begin catch
+			if @@trancount > 0 rollback;
+			if exists (select 1 from openjson(@results)
+				with (invocation_no bigint, is_success int)
+				where invocation_no = @invocation_no and is_success = 0)
+			begin
+				print concat(N'WARNING: after_each_sql cleanup failed: ', error_message());
+				set @stop = 1;
+			end
+			else
+				throw;
+		end catch
+	end
 
 	if @is_registered = 1 begin
 		declare @outcome nvarchar(8)
@@ -1627,11 +1727,66 @@ Running ' + @full_proc_name
 			throw;
 		end catch
 	end
+	end try
+	begin catch
+		if @@trancount > 0 rollback;
+		if @after_each_sql is not null and @after_each_attempted = 0 begin
+			set @after_each_attempted = 1
+			begin try
+				exec sys.sp_executesql @stmt = @after_each_sql
+			end try
+			begin catch
+				if @@trancount > 0 rollback;
+				print concat(N'WARNING: after_each_sql cleanup failed: ', error_message());
+			end catch
+		end;
+		if @all_started = 1 and @after_all_sql is not null begin
+			begin try
+				exec sys.sp_executesql @stmt = @after_all_sql
+			end try
+			begin catch
+				if @@trancount > 0 rollback;
+				print concat(N'WARNING: after_all_sql cleanup failed: ', error_message());
+			end catch
+		end;
+		throw;
+	end catch
+	-- Emit legacy static errors outside lifecycle catches so an unhandled RAISERROR can continue.
+	if @legacy_error_message is not null begin
+		if @legacy_error_state = 2
+			raiserror(@legacy_error_message, 16, @legacy_error_state);
+		else
+			raiserror(@legacy_error_message, 14, @legacy_error_state);
+		begin try
+			exec @log_proc_name @message = @log_message, @p1_str = @full_proc_name,
+				@p2_str = @fail_message, @proc_id = @test_proc_id, @severity = 'error'
+		end try
+		begin catch
+			if @@trancount > 0 rollback;
+			throw;
+		end catch
+		if @max_failures > 0 begin
+			set @max_failures -= 1
+			if @max_failures = 0 set @stop = 1
+		end
+	end
 	if @stop = 1 break;
 	end
 	if @stop = 1 break;
 end
 set @phase += 1
+end
+if @all_started = 1 and @after_all_sql is not null begin
+	begin try
+		exec sys.sp_executesql @stmt = @after_all_sql
+	end try
+	begin catch
+		if @@trancount > 0 rollback;
+		if exists (select 1 from openjson(@results) with (is_success int) where is_success = 0)
+			print concat(N'WARNING: after_all_sql cleanup failed: ', error_message());
+		else
+			throw;
+	end catch
 end
 drop table #test_run_cases
 drop table #test_run_dimension_values
@@ -4544,6 +4699,7 @@ FROM (VALUES
 	, (N'[test].[vector]','P')
 	, (N'[test].[dimension]','P')
 	, (N'[test].[clear_registrations]','P')
+	, (N'[test].[clear_all_registrations]','P')
 	, (N'[test].[assert_resultset_equals]','P')
 	, (N'[test].[get_query_schema]','P')
 	, (N'[test].[assert_schema_signature]','P')

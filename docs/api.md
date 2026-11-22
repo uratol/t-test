@@ -1,6 +1,6 @@
 # API reference
 
-The API installed by `install.sql`: nine scalar functions, twenty-four stored procedures
+The API installed by `install.sql`: nine scalar functions, twenty-five stored procedures
 and two discovery views. See [README](../README.md) for installation and platform notes.
 
 Call scalar functions with `SET` or `SELECT`, procedures with `EXEC`, and the views
@@ -62,7 +62,9 @@ installer replaces the old assertion functions and refreshes shipped tests.
   - [test.set_registration_scope](#testset_registration_scope):
     Select global or session registration storage.
   - [test.clear_registrations](#testclear_registrations):
-    Delete matching vectors and dimensions from the selected store.
+    Delete one test's vectors and dimensions from the selected store.
+  - [test.clear_all_registrations](#testclear_all_registrations):
+    Explicitly delete every registration in the selected store.
 - **Failure and error helpers**
   - [test.fail](#testfail): Raise an assertion failure from a scalar expression.
   - [test.fail_no_error](#testfail_no_error): Fail when an operation expected to throw succeeds.
@@ -119,7 +121,8 @@ installer replaces the old assertion functions and refreshes shipped tests.
 | [test.vector](#testvector) | Procedure | Append one SQL argument list for a discovered test. |
 | [test.dimension](#testdimension) | Procedure | Register a JSON array of values for one test parameter. |
 | [test.set_registration_scope](#testset_registration_scope) | Procedure | Select global or session registration storage on this connection. |
-| [test.clear_registrations](#testclear_registrations) | Procedure | Delete vectors and dimensions from the selected store. |
+| [test.clear_registrations](#testclear_registrations) | Procedure | Delete one test's vectors and dimensions from the selected store. |
+| [test.clear_all_registrations](#testclear_all_registrations) | Procedure | Explicitly delete every registration in the selected store. |
 
 **Failure and error helpers**
 
@@ -696,10 +699,13 @@ EXEC test.run
     @test_schemas = NULL,       -- nvarchar(max), comma-separated test-procedure schemas
     @exclude_test_schemas = NULL, -- nvarchar(max), excluded test-procedure schemas
     @max_failures = NULL,       -- int, defaults internally to 1000000
-    @before_each_sql = NULL,    -- nvarchar(max), SQL executed before each test
+    @before_each_sql = NULL,    -- nvarchar(max), SQL executed before each case
     @log_proc_name = NULL,      -- nvarchar(256), defaults to test.log
-    @test_object_schemas = NULL, -- nvarchar(max), comma-separated tested-object schemas
-    @exclude_test_object_schemas = NULL; -- nvarchar(max), excluded tested-object schemas
+    @tested_object_schemas = NULL, -- nvarchar(max), comma-separated tested-object schemas
+    @exclude_tested_object_schemas = NULL, -- nvarchar(max), excluded tested-object schemas
+    @after_each_sql = NULL,     -- nvarchar(max), cleanup after each attempted case
+    @before_all_sql = NULL,     -- nvarchar(max), setup once for this run
+    @after_all_sql = NULL;      -- nvarchar(max), cleanup once for this run
 ```
 
 `@test_schemas` selects the schemas containing test procedures. With neither schemas nor
@@ -708,14 +714,17 @@ an additional schema argument. Specified schemas and name patterns intersect. An
 schema selection or unmatched include name/pattern raises an error rather than passing.
 Excluded name patterns that match nothing are ignored.
 
-`@test_object_schemas` filters the parsed tested object's main schema. Its exclusion
-counterpart is `@exclude_test_object_schemas`. These two parameters are appended,
-preserving the first seven parameter positions.
+`@tested_object_schemas` filters the parsed tested object's main schema. Its exclusion
+counterpart is `@exclude_tested_object_schemas`. They occupy positions eight and nine,
+preserving the first seven parameter positions. The three new hooks occupy positions
+ten through twelve; the existing `@before_each_sql` remains at position six.
 
 The former `@schemas`/`@exclude_schemas` names are now
 `@test_schemas`/`@exclude_test_schemas` for container selection. For the original
 tested-object filtering behavior, use the object-schema pair instead. The former
 singular `@test_object_schema`/`@exclude_test_object_schema` names are now plural.
+The intermediate plural names `@test_object_schemas`/`@exclude_test_object_schemas`
+are now `@tested_object_schemas`/`@exclude_tested_object_schemas`.
 Old names are not aliases; positional order, types and defaults are unchanged by renaming.
 
 Exact procedure names take precedence over LIKE interpretation, preserving identifiers
@@ -724,7 +733,7 @@ SQL LIKE semantics. A quoted schema prefix is literal: `[select_star].%` selects
 schema, not `selectXstar`. `%` matches any procedure name; `*` is not a wildcard.
 Pipe-separated overlapping selectors preserve duplicate detection rather than silently
 deduplicating calls. Use a positive failure limit. A custom logger must accept the named
-arguments used by `test.log`. Callback errors are rethrown.
+arguments used by `test.log`.
 
 Explicit schema/name selection considers every stored procedure in the matching container,
 not only conventionally named tests. Use dedicated test schemas and constrained patterns;
@@ -739,7 +748,7 @@ EXEC test.run
 
 EXEC test.run @test_schemas = N'select_star';
 EXEC test.run @test_names = N'[select_star].%';
-EXEC test.run @test_schemas = N'tests', @test_object_schemas = N'sys';
+EXEC test.run @test_schemas = N'tests', @tested_object_schemas = N'sys';
 ```
 
 To run every default-discovered test in `tests`, use `EXEC test.run;`.
@@ -749,9 +758,42 @@ stored row. Dimensions add their Cartesian product as independent named-argument
 calls, after all selected tests' explicit vectors. Two vectors plus domains of two
 and three values give eight calls. Duplicate vectors and values remain separate calls.
 An unregistered procedure
-still executes once. Callbacks run before
-each case. Registrations and reporting metadata are captured before the first callback.
-Changing scope or registration rows in a callback affects later runs, not this run.
+still executes once. Registrations and reporting metadata are captured before all hooks.
+Changing scope or registration rows in a hook affects later runs, not this run.
+
+**Lifecycle hooks**
+
+| Hook | Frequency |
+| --- | --- |
+| `@before_all_sql` | Once before the first case in this `test.run`. |
+| `@before_each_sql` | Before every static, vector or dimension case. |
+| `@after_each_sql` | After every attempted case, including failed or partially completed setup. |
+| `@after_all_sql` | Once after this run, including early stops and failed suite setup. |
+
+All hooks are optional trusted SQL batches, executed with `sys.sp_executesql`.
+No automatic `SetUp`/`TearDown` discovery or tSQLt-style transaction isolation is provided.
+Zero planned cases and preflight errors run no hooks. Once execution starts, cleanup
+is attempted at most once at each level, including after setup failures.
+Case cleanup happens before moving to another case or stopping at the failure limit.
+Suite cleanup happens before final reporting.
+
+Setup and cleanup-only errors abort and retain their native error number/message.
+An active primary error is rethrown after cleanup; a secondary cleanup error prints
+a warning instead of masking it. A recorded failure in the current case (or run,
+for suite cleanup) remains primary; failed case cleanup stops subsequent cases.
+Hooks and failed bodies roll back open transactions on errors; successful hooks do
+not receive automatic rollback. Create shared SQL Server #temp fixtures in the calling
+batch, not inside a hook's dynamic batch. Use persistent user tables on Fabric.
+With cleanup hooks, invalid/duplicate static test-name errors abort after cleanup.
+Without cleanup hooks, their legacy RAISERROR behavior is preserved.
+
+```sql
+EXEC test.run @test_names = N'[tests].[test.assert_null]',
+    @before_all_sql = N'PRINT ''Suite setup'';',
+    @before_each_sql = N'PRINT ''Case setup'';',
+    @after_each_sql = N'PRINT ''Case cleanup'';',
+    @after_all_sql = N'PRINT ''Suite cleanup'';';
+```
 
 Vector calls log start/completion events with the full EXEC in `@data`. Detail-grid
 columns stay unchanged; registered rows show the static-style name and unchanged
@@ -913,13 +955,8 @@ Explicit vectors add cases to the product; they do not multiply it.
 
 ### test.clear_registrations
 
-Deletes all vector and dimension rows in the selected store, retaining scope and tables:
-
-```sql
-EXEC test.clear_registrations;
-```
-
-Pass the optional `@test_name nvarchar(max)` to clear both sources for only one test:
+Deletes one test's vector and dimension rows, retaining scope and tables.
+The `@test_name nvarchar(max)` argument is required:
 this example uses the procedure created in the [vector example](#testvector).
 
 ```sql
@@ -927,13 +964,24 @@ EXEC test.clear_registrations @test_name = N'[tests].[test.assert_equals@vector_
 ```
 
 The name must resolve to a schema-qualified discovered test in this database, as for
-registration. Invalid names raise an error before deleting anything. Omitting the
-argument or passing NULL retains the all-tests reset.
+registration. Invalid names or NULL raise error 70000 before deleting anything.
+Omitting the argument raises native error 201. Other tests' registrations are preserved.
+An unavailable table is silently skipped. Native DELETE errors propagate; the two
+deletes are not an atomic pair. Global rows for this name remain shared by all users.
 
-In global scope this deletes definitions shared by all users. Reset is maintenance,
-not a prerequisite for reading saved cases. An unavailable table is silently skipped.
-Native DELETE errors propagate; the two deletes are not an atomic pair.
-Global reset also clears the shipped POWER cases; reinstallation restores missing defaults.
+### test.clear_all_registrations
+
+Explicitly deletes every vector and dimension row in the selected store, without
+dropping tables or changing scope. This maintenance procedure has no parameters:
+
+```sql
+EXEC test.clear_all_registrations;
+```
+
+In global scope this deletes definitions shared by all users, including the shipped
+POWER cases; reinstallation restores missing defaults. Do not use it in sample
+runners or shared setup where a targeted reset suffices. Missing tables are silently
+skipped; native DELETE errors propagate and the two deletes are not an atomic pair.
 
 ### test.log
 

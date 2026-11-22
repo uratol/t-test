@@ -29,8 +29,9 @@ On SQL Server use `SET ROWCOUNT 0` in the calling batch if previously changed;
 do not issue it on Fabric.
 
 Each recipe creates a uniquely named conceptual test and resets only that procedure
-before registering cases. Do not use bare `test.clear_registrations`: it deletes all vectors and
-dimensions in the selected scope, including shipped POWER vectors.
+before registering cases. `test.clear_registrations` requires a name; bare or NULL
+calls are rejected. Do not use `test.clear_all_registrations` in sample runners: it
+deletes every test's vectors and dimensions in the selected scope, including shipped POWER vectors.
 
 Declarations go before Arrange. Inputs arrive as parameters; Arrange records the
 case's expectation and diagnostic message, Act evaluates the built-in function,

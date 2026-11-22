@@ -2,7 +2,7 @@
 
 This describes the JSON, error-helper and runner changes in `install.sql`.
 It separates compatibility changes from bug fixes.
-Current deployment has nine scalar functions, twenty-four framework procedures, two
+Current deployment has nine scalar functions, twenty-five framework procedures, two
 discovery views and
 seventeen basic test procedures. Basic verification expects 25 cases with default
 registrations: fifteen static calls, four POWER vectors and six REPLICATE combinations.
@@ -30,6 +30,30 @@ mutation controls. This is not comprehensive
 Fabric validation of every optional package or an instrumented coverage percentage.
 An earlier user-reported Fabric run covered 43 groups, zero failures and five inherited
 bugs; that historical result predates the current fixes.
+
+## Safe registration reset and explicit lifecycle
+
+`test.clear_registrations @test_name` now requires a valid discovered name. NULL raises
+70000 and omission raises 201; neither deletes rows. Intentional all-store maintenance
+uses the new `test.clear_all_registrations`. Both preserve tables and selected scope;
+global reset still affects shared definitions.
+
+Runner selectors are now `@tested_object_schemas` and
+`@exclude_tested_object_schemas`, at the existing positions eight and nine.
+Update named callers; the previous plural names are not aliases.
+The original seven positions remain unchanged, including `@before_each_sql` at six.
+Appended `@after_each_sql`, `@before_all_sql` and `@after_all_sql` supply explicit
+case cleanup and suite setup/cleanup. Each means every static/vector/dimension case;
+all means one selected `test.run`, not one procedure or connection.
+
+Cleanup is attempted after partial setup, errors and failure-limit stops, at most once
+per level. Primary failures survive secondary cleanup warnings; failed case cleanup
+stops subsequent cases. No hooks run for zero cases or preflight errors.
+Registration snapshots precede setup. No implicit transactions or automatic
+`SetUp`/`TearDown` discovery were introduced.
+Regression checks cover ordered lifecycle success/failure, snapshot stability and
+safe targeted/all reset. The current object inventory is 34 functions/procedures;
+the full release harness has sixteen selected mutation controls.
 
 ## Additional tSQLt-style assertions
 
@@ -65,8 +89,9 @@ been executed against Fabric Warehouse.
 ## SQL Server object coverage
 
 The local release harness adds optional `-ObjectCoverage`: database/object-filtered
-Extended Events verifies execution of all nine framework functions and twenty-four
-procedures, including internal helpers. Missing events or objects fail the check;
+At its introduction, Extended Events verified execution of all nine framework
+functions and twenty-four procedures, including internal helpers. The safe-reset
+addition above increases the current inventory to 34 objects. Missing events or objects fail the check;
 histogram collisions can cause underreporting, not a false completeness result.
 Scalar UDF inlining is disabled only for measurement in the owned database.
 Statement text is not collected, and the owned event session is removed on failure
@@ -87,7 +112,7 @@ such as `@test_names`/`@test_schemas`, and `@log_proc_name` are unchanged.
 | Before | Now |
 | --- | --- |
 | `test.is_float_equals` | `test.is_float_equal` |
-| `test.reset` | `test.clear_registrations` |
+| `test.reset` | `test.clear_registrations @test_name` or explicit `test.clear_all_registrations` |
 | `test.set_scope` | `test.set_registration_scope` |
 | `test.run @limit_failed` | `test.run @max_failures` |
 | `test.run @before_callback` | `test.run @before_each_sql` |
@@ -98,8 +123,9 @@ such as `@test_names`/`@test_schemas`, and `@log_proc_name` are unchanged.
 | `test.get_query_schema @schema OUTPUT` | `test.get_query_schema @schema_signature OUTPUT` |
 | `test.format_message @msg` | `test.format_message @message` |
 
-Parameter positions, types, defaults and execution behavior are unchanged. Existing
-positional argument lists still work with the current procedure/function name.
+The naming-only cleanup preserved parameter positions, types, defaults and execution
+behavior. The later safe-reset change above requires a name and separates all-reset;
+the new lifecycle parameters are appended to the runner.
 **Update named calls and retired module names in user code:** old parameter names are
 not aliases, and the installer does not rewrite user modules. Only `is_equals` remains
 as a compatibility name. Registry columns, including `test_vectors.parameters`, stay
@@ -219,7 +245,7 @@ are declared once and reused for preflight/execution, avoiding unrelated or nega
 
 `test.run @test_schemas` selects the schemas containing test procedures; its exclusion
 counterpart excludes those containers. Migrate old tested-object filters to
-`@test_object_schemas` and `@exclude_test_object_schemas`. The new parameters are appended,
+`@tested_object_schemas` and `@exclude_tested_object_schemas`. The new parameters are appended,
 preserving the first seven positional slots. All schema lists accept `nvarchar(max)`,
 avoiding the previous silent truncation after 256 characters.
 
@@ -300,8 +326,9 @@ reinstalling the package. Installer, uninstaller and a framework self-test are s
 
 ## Vector and dimension parametrization
 
-Adds `test.set_registration_scope`, `test.vector`, `test.dimension` and `test.clear_registrations`, whose optional
-`@test_name` restricts cleanup to one discovered procedure. The runner preserves its
+Adds `test.set_registration_scope`, `test.vector`, `test.dimension` and `test.clear_registrations`.
+Cleanup originally accepted an optional name; the safe-reset change above now requires
+`@test_name` and separates all-store maintenance. The runner preserves its
 original seven positional slots and appends the two object-schema filters. Explicit vectors run first; dimension domains
 produce a separate Cartesian product, not a product with the vectors.
 An unset `ttest:vectors:scope` selects global `[test].[test_vectors]`; selecting

@@ -367,7 +367,7 @@ SET @i = 0;
 SET @n = (SELECT COUNT(*) FROM OPENJSON(@cases));
 DECLARE @id varchar(100), @keys nvarchar(max), @exclude_keys nvarchar(max),
 	@expected_keys nvarchar(max), @expected_message nvarchar(max), @partial_selection bit,
-	@names nvarchar(max), @exclude nvarchar(max), @test_object_schemas nvarchar(max), @exclude_test_object_schemas nvarchar(max),
+	@names nvarchar(max), @exclude nvarchar(max), @tested_object_schemas nvarchar(max), @exclude_tested_object_schemas nvarchar(max),
 	@limit int, @callback bit, @callback_error bit, @callback_transaction bit, @logger varchar(16),
 	@discover bit, @trim_names bit, @default_logger bit, @callback_create bit, @logger_proc nvarchar(256),
 	@expected_exec int, @expected_success int, @expected_fail int, @expected_errors int,
@@ -378,9 +378,9 @@ WHILE @i < @n
 BEGIN
 	-- Expected identities are independent of runner filtering.
 	-- Arrange
-	SELECT @id = id, @keys = names, @exclude_keys = exclude_names, @test_object_schemas = schemas,
+	SELECT @id = id, @keys = names, @exclude_keys = exclude_names, @tested_object_schemas = schemas,
 		@expected_keys = COALESCE(expected_names, names), @expected_message = expected_message,
-		@exclude_test_object_schemas = exclude_schemas, @limit = limit_failed, @callback = ISNULL(callback, 0),
+		@exclude_tested_object_schemas = exclude_schemas, @limit = limit_failed, @callback = ISNULL(callback, 0),
 		@callback_error = ISNULL(callback_error, 0), @callback_transaction = ISNULL(callback_transaction, 0), @logger = logger,
 		@discover = ISNULL(discover, 0), @trim_names = ISNULL(trim_names, 0),
 		@default_logger = ISNULL(default_logger, 0), @callback_create = ISNULL(callback_create, 0),
@@ -434,7 +434,7 @@ BEGIN
 		IF @discover = 1 AND EXISTS (SELECT 1 FROM test.test WHERE CHARINDEX(N'|', test_proc_full_name) > 0)
 			THROW 51092, 'Cannot safely exclude existing pipe-named procedures from default discovery.', 1;
 		EXEC test.run @test_names = @names, @exclude_test_names = @exclude,
-			@test_object_schemas = @test_object_schemas, @exclude_test_object_schemas = @exclude_test_object_schemas, @max_failures = @limit,
+			@tested_object_schemas = @tested_object_schemas, @exclude_tested_object_schemas = @exclude_tested_object_schemas, @max_failures = @limit,
 			@before_each_sql = @before_each_sql, @log_proc_name = @logger_proc;
 		SET @leaked = @@TRANCOUNT;
 		IF @@TRANCOUNT > 0 ROLLBACK;

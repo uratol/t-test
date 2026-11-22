@@ -103,6 +103,7 @@ BEGIN TRY
 
 	DROP PROCEDURE IF EXISTS [test].[run];
 	DROP PROCEDURE IF EXISTS [test].[clear_registrations];
+	DROP PROCEDURE IF EXISTS [test].[clear_all_registrations];
 	DROP PROCEDURE IF EXISTS [test].[reset];
 	DROP PROCEDURE IF EXISTS [test].[vector];
 	DROP PROCEDURE IF EXISTS [test].[dimension];

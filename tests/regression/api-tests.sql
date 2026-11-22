@@ -9,7 +9,8 @@ IF OBJECT_ID(N'tempdb..#test_vectors') IS NOT NULL
     THROW 51090, 'API checks require no caller fixture tables.', 1;
 
 DECLARE @signature nvarchar(max), @formatted nvarchar(max),
-    @previous_scope sql_variant = SESSION_CONTEXT(N'ttest:vectors:scope');
+    @previous_scope sql_variant = SESSION_CONTEXT(N'ttest:vectors:scope'),
+    @reset_errors int = 0;
 DECLARE @alias_cases TABLE (
     left_value nvarchar(max), right_value nvarchar(max), expected bit, actual bit
 );
@@ -20,6 +21,11 @@ DECLARE @parameters TABLE (
 INSERT @parameters VALUES
     (N'run', 5, N'@max_failures', N'int', 4, 0),
     (N'run', 6, N'@before_each_sql', N'nvarchar', -1, 0),
+    (N'run', 8, N'@tested_object_schemas', N'nvarchar', -1, 0),
+    (N'run', 9, N'@exclude_tested_object_schemas', N'nvarchar', -1, 0),
+    (N'run', 10, N'@after_each_sql', N'nvarchar', -1, 0),
+    (N'run', 11, N'@before_all_sql', N'nvarchar', -1, 0),
+    (N'run', 12, N'@after_all_sql', N'nvarchar', -1, 0),
     (N'vector', 2, N'@arguments_sql', N'nvarchar', -1, 0),
     (N'dimension', 3, N'@values_json', N'nvarchar', -1, 0),
     (N'assert_schema_signature', 2, N'@expected_schema_signature', N'nvarchar', -1, 0),
@@ -71,7 +77,7 @@ IF OBJECT_ID(N'test.set_scope') IS NOT NULL OR OBJECT_ID(N'test.reset') IS NOT N
     OR OBJECT_ID(N'[tests].[test.assert_schema_equals]') IS NOT NULL
     OR OBJECT_ID(N'[tests].[test.assert_query_schemas_equal]', N'P') IS NULL
     THROW 51091, 'Retired API names remain installed.', 1;
-IF (SELECT COUNT(*) FROM sys.procedures WHERE schema_id = SCHEMA_ID(N'test')) <> 24
+IF (SELECT COUNT(*) FROM sys.procedures WHERE schema_id = SCHEMA_ID(N'test')) <> 25
     OR (SELECT COUNT(*) FROM sys.objects WHERE schema_id = SCHEMA_ID(N'test') AND type = 'FN') <> 9
     OR (SELECT COUNT(*) FROM sys.views WHERE schema_id = SCHEMA_ID(N'test')) <> 2
     THROW 51091, 'The public API module inventory changed.', 1;
@@ -137,18 +143,64 @@ BEGIN TRY
     IF (SELECT COUNT(*) FROM #api_callbacks) <> 3
         OR (SELECT COUNT(*) FROM #test_vectors) <> 1
         OR (SELECT COUNT(*) FROM #test_dimension_values) <> 2
-        THROW 51091, 'Named registration/runner arguments changed invocation behavior.', 1;
+            THROW 51091, 'API check failed: named registration/runner arguments changed invocation behavior.', 1;
 
     -- Arrange
-    --N/A
+        EXEC test.vector N'[tests].[power@vectors]', N'2,3,8';
+        EXEC test.dimension N'[tests].[power@vectors]', N'@base', N'[2]';
+
+        -- Act
+        BEGIN TRY
+            EXEC test.clear_registrations NULL;
+        END TRY
+        BEGIN CATCH
+            IF ERROR_NUMBER() <> 70000 THROW;
+            SET @reset_errors += 1;
+        END CATCH;
+        BEGIN TRY
+            EXEC(N'EXEC test.clear_registrations;');
+        END TRY
+        BEGIN CATCH
+            IF ERROR_NUMBER() <> 201 THROW;
+            SET @reset_errors += 1;
+        END CATCH;
+        BEGIN TRY
+            EXEC test.clear_registrations N'';
+        END TRY
+        BEGIN CATCH
+            IF ERROR_NUMBER() <> 70000 THROW;
+            SET @reset_errors += 1;
+        END CATCH;
+
+        -- Assert
+        IF @reset_errors <> 3 OR (SELECT COUNT(*) FROM #test_vectors) <> 2
+            OR (SELECT COUNT(*) FROM #test_dimension_values) <> 3
+            THROW 51091, 'API check failed: unsafe targeted reset was accepted or changed registrations.', 1;
+
+        -- Arrange
+        --N/A
 
     -- Act
     EXEC test.clear_registrations @test_name = N'[tests].[replicate@dimensions]';
 
     -- Assert
+    IF EXISTS (SELECT 1 FROM #test_vectors WHERE procedure_name = N'[tests].[replicate@dimensions]')
+        OR EXISTS (SELECT 1 FROM #test_dimension_values WHERE procedure_name = N'[tests].[replicate@dimensions]')
+        OR (SELECT COUNT(*) FROM #test_vectors WHERE procedure_name = N'[tests].[power@vectors]') <> 1
+        OR (SELECT COUNT(*) FROM #test_dimension_values WHERE procedure_name = N'[tests].[power@vectors]') <> 1
+        OR CONVERT(nvarchar(7), SESSION_CONTEXT(N'ttest:vectors:scope')) IS DISTINCT FROM N'session'
+        THROW 51091, 'API check failed: targeted cleanup changed scope or unrelated registrations.', 1;
+
+    -- Arrange
+    --N/A
+
+    -- Act
+    EXEC test.clear_all_registrations;
+
+    -- Assert
     IF EXISTS (SELECT 1 FROM #test_vectors) OR EXISTS (SELECT 1 FROM #test_dimension_values)
         OR CONVERT(nvarchar(7), SESSION_CONTEXT(N'ttest:vectors:scope')) IS DISTINCT FROM N'session'
-        THROW 51091, 'Named cleanup did not clear cases or changed registration scope.', 1;
+        THROW 51091, 'API check failed: all-tests cleanup did not clear both stores or changed scope.', 1;
 END TRY
 BEGIN CATCH
     IF @@TRANCOUNT > 0 ROLLBACK;

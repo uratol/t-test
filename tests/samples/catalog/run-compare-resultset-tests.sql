@@ -5,4 +5,4 @@
 IF OBJECT_ID(N'test.run', N'P') IS NULL
     THROW 51090, 'Install T-TEST before running catalog tests.', 1;
 
-EXEC test.run @test_schemas = N'tests', @test_object_schemas = N'sys';
+EXEC test.run @test_schemas = N'tests', @tested_object_schemas = N'sys';

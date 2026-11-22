@@ -11,7 +11,8 @@ and [dimension tests](docs/dimension-test-recipes.md).
 For the Fabric-oriented refactoring, see [Behavior changes](CHANGES.md), including
 intentional compatibility changes, bug fixes and verification limits.
 The [API naming migration](CHANGES.md#api-naming-cleanup) lists renamed procedures,
-functions and named arguments. Parameter order, types and defaults remain unchanged.
+functions and named arguments. Naming-only renames preserve parameter positions,
+types and defaults; the safe-reset API now requires a test name.
 
 ## Source of truth and deployment
 
@@ -252,7 +253,7 @@ Test groups overlap; their counts must not be added into a coverage percentage.
 
 Add `-ObjectCoverage` to the command to require execution of every installed `test`
 function and procedure. SQL Server Extended Events records module starts for the
-33 framework objects (nine functions and twenty-four procedures), filtered to the
+34 framework objects (nine functions and twenty-five procedures), filtered to the
 owned database and object IDs, without collecting SQL statement text.
 The report lists objects and counts; missing objects, event loss or truncation fail
 the check. Histogram collisions can underreport objects and also fail the check.
@@ -282,7 +283,8 @@ tSQLt-style assertions and their `get_table_info` resolver with a signature-pres
 inside the owned database. Each must be detected by its tests. Failed assertion runs
 are checked for fixture cleanup in the same session before their errors are rethrown.
 Original definitions are restored and rechecked. A constant-true `is_equals` mutation
-must also be detected by the API tests. These are thirteen selected mutation controls,
+must also be detected by the API tests, along with disabled targeted reset, all-reset
+and runner procedures. These are sixteen selected mutation controls,
 **not** measured line/branch coverage or a comprehensive mutation score.
 
 ### Package selection
@@ -294,14 +296,14 @@ disposable framework scenario helpers are created
 only during execution and then cleaned up.
 
 Run scripts discover their groups rather than repeat every procedure name. Catalog tests
-use `test.run @test_schemas = N'tests', @test_object_schemas = N'sys'`. STDEV tests have no
+use `test.run @test_schemas = N'tests', @tested_object_schemas = N'sys'`. STDEV tests have no
 object schema, so their runner selects the `[tests].stdev@%` name pattern.
 SELECT-star tests use their own procedure schema and
 run with `test.run @test_schemas = N'select_star'`. New tests in these groups are included automatically.
 The framework suite deliberately retains a single positive-test list: schema-wide discovery
 would include unrelated user tests or deliberately failing runner probes.
 
-`@test_schemas` filters **test-procedure containers**. `@test_object_schemas` filters the parsed
+`@test_schemas` filters **test-procedure containers**. `@tested_object_schemas` filters the parsed
 tested-object schema instead. Existing object-filter calls must migrate to the latter.
 With no selectors, `EXEC test.run;` still runs only procedures in `tests`.
 
@@ -563,7 +565,7 @@ for example `[tests].[stdev@sin_1000]`. Both parts are required. The naming vali
 skips object-existence checks for this form; schema-qualified names retain their
 existing checks. No default target schema is assigned, and dots after `@` belong to
 the action. Conceptual tests run normally under container `@test_schemas` filters; they have
-no object schema to match `@test_object_schemas`.
+no object schema to match `@tested_object_schemas`.
 
 [install-stdev-tests.sql](tests/samples/stdev/install-stdev-tests.sql) registers 27
 additional such tests. Rerunning it replaces its legacy
@@ -627,7 +629,7 @@ EXEC test.run;
 EXEC test.run @test_schemas = N'sales';
 
 -- run tests of objects in sales, stored in the tests container
-EXEC test.run @test_object_schemas = N'sales';
+EXEC test.run @tested_object_schemas = N'sales';
 
 -- run all procedures in a quoted schema through a LIKE pattern
 EXEC test.run @test_names = N'[select_star].%';
@@ -637,8 +639,8 @@ EXEC test.run
       @test_names        = N'[tests].[sales.usp_create_order@happy_path]|[tests].[inventory.adjust_stock@edge_case]',
       @exclude_test_names = N'[tests].[obsolete.some_legacy_test]',
       @test_schemas       = N'tests',
-      @test_object_schemas = N'sales,inventory',
-      @exclude_test_object_schemas = N'legacy',
+      @tested_object_schemas = N'sales,inventory',
+      @exclude_tested_object_schemas = N'legacy',
       @max_failures       = 5,              -- stop after 5 failures
       @before_each_sql    = N'SET NOCOUNT ON',
       @log_proc_name      = N'test.log';
@@ -725,12 +727,15 @@ Create it in the calling batch and call `EXEC test.set_registration_scope N'sess
 No scope parameter is added to registration, reset or run.
 Fabric Warehouse supports global scope only; `test.set_registration_scope N'session'` raises an error.
 
-`EXEC test.clear_registrations;` clears vectors and dimensions only in the chosen store, without dropping tables or changing
-scope. Global reset affects every user sharing those definitions. Missing tables warn
+`EXEC test.clear_all_registrations;` explicitly clears every vector and dimension in the
+chosen store, without dropping tables or changing scope. Global reset affects every
+user sharing those definitions. Missing tables warn
 and skip registration; the runner/reset silently continue without that source.
 Reset also removes the shipped POWER vectors; rerun `install.sql` to restore them.
 Use `EXEC test.clear_registrations @test_name = N'[tests].[test.assert_equals@vector_example]';`
 to clear only one procedure's vectors and dimensions in that store.
+The targeted reset requires a name: omitted or NULL arguments are rejected, not
+interpreted as a global reset. Prefer targeted resets in all sample runners.
 See [vector APIs](docs/api.md#testvector) for storage, logging and trust-boundary details.
 
 ### Dimension parameters
@@ -1028,8 +1033,8 @@ EXEC test.run
       @test_names        = N'[tests].[sales.usp_create_order@happy_path]|[tests].[inventory.adjust_stock@edge_case]',
       @exclude_test_names = N'[tests].[sales.usp_create_order@obsolete]',
       @test_schemas       = N'tests',
-      @test_object_schemas = N'sales,inventory',
-      @exclude_test_object_schemas = N'legacy',
+      @tested_object_schemas = N'sales,inventory',
+      @exclude_tested_object_schemas = N'legacy',
       @max_failures       = 5,              -- stop after 5 failures
       @before_each_sql    = N'SET NOCOUNT ON',
       @log_proc_name      = N'test.log';
@@ -1040,15 +1045,26 @@ EXEC test.run
 | `@test_names`                   | `NULL`       | Pipe-separated exact names or SQL LIKE patterns to include |
 | `@exclude_test_names`           | `NULL`       | Pipe-separated exact names or SQL LIKE patterns to exclude |
 | `@test_schemas` / `@exclude_test_schemas` | `NULL`       | Filter by test-procedure container schema |
-| `@test_object_schemas` / `@exclude_test_object_schemas` | `NULL` | Filter by parsed tested-object schema |
+| `@tested_object_schemas` / `@exclude_tested_object_schemas` | `NULL` | Filter by parsed tested-object schema |
 | `@max_failures`                 | `1 000 000`  | Fail‑fast after N failures                                          |
-| `@before_each_sql`              | `NULL`       | T‑SQL executed before each test (e.g. `DBCC DROPCLEANBUFFERS`)      |
+| `@before_all_sql`               | `NULL`       | Trusted SQL setup once per run |
+| `@before_each_sql`              | `NULL`       | Trusted SQL setup before each static, vector or dimension case |
+| `@after_each_sql`               | `NULL`       | Trusted SQL cleanup after each attempted case |
+| `@after_all_sql`                | `NULL`       | Trusted SQL cleanup once per run |
 | `@log_proc_name`                | `'test.log'` | Plug‑in alternative logger                                          |
 
 Exact names take precedence; otherwise names support SQL LIKE `%`, `_` and bracket
 character classes, not `*`. `[select_star].%` treats the quoted schema literally.
 Schema and name filters intersect. An unmatched included name/pattern or empty explicit
 schema fails instead of producing a false-green run. Exclusions matching nothing are ignored.
+
+Hook order is suite setup, then case setup/body/cleanup for each case, then suite
+cleanup. Cleanup is attempted on setup errors, failed tests and early stops, without
+masking an earlier failure. Failed case cleanup stops the remaining cases.
+No hooks run for zero planned cases or preflight failures. Registrations are frozen
+before suite setup; changes from hooks affect later runs only. Hooks do not provide
+automatic transactions or hidden `SetUp`/`TearDown` discovery.
+See [the runner API](docs/api.md#testrun) for error and fixture-lifetime rules.
 
 ---
 

@@ -88,13 +88,20 @@ schema. Do not invent `tests.add_vector`, `text.vector` or tSQLt APIs.
   Fabric uses global storage only; do not add session-context branches to Fabric-only
   samples. SQL Server session stores must be created in the outer calling batch.
 - `test.clear_registrations @test_name = ...` clears only that test's vectors and domains.
-  Do not use a bare/global-wide reset in samples: it deletes other users' cases.
+  The name is required; bare and NULL calls fail. Do not use
+  `test.clear_all_registrations` in samples: it deletes other users' cases.
 - `test.run` executes saved cases. A required-parameter procedure needs registrations;
   merely installing its definition does not supply inputs.
 
 Select test-procedure containers with `@test_schemas` and individual names/patterns
-with `@test_names`. `@test_object_schemas` filters parsed tested-object schemas,
+with `@test_names`. `@tested_object_schemas` filters parsed tested-object schemas,
 not test containers. Read the runner API before changing selectors.
+
+Optional `@before_all_sql`/`@after_all_sql` run once per selected run;
+`@before_each_sql`/`@after_each_sql` surround each static/vector/dimension case.
+Registrations are captured before hooks. Cleanup is attempted on failures without
+masking the primary error; no hidden SetUp discovery or automatic isolation is provided.
+Create shared SQL Server #temp fixtures in the calling batch, not a dynamic hook.
 
 Do not INSERT, UPDATE or DELETE registry tables from sample authoring code.
 Internal storage regression fixtures may seed or inspect rows deliberately; this is

@@ -92,7 +92,7 @@ BEGIN TRY
 	-- Act
 	EXEC test.set_registration_scope N'session';
 	EXEC test.vector NULL, NULL;
-	EXEC test.clear_registrations;
+	EXEC test.clear_all_registrations;
 	EXEC test.run @test_names = N'[tests].[test.run@vt_static]', @log_proc_name = N'test.vt_logger';
 
 	-- Assert
@@ -125,8 +125,8 @@ BEGIN TRY
 	 {"name":"failure limit two includes completions","vectors":["1,N''x'',N''fail''","2,N''x'',N''fail''","3,N''x'',N''fail''"],"limit":2,"exec":2,"code":70000,"failed":2},
 	 {"name":"zero limit preserves legacy behavior","vectors":["1,N''x'',N''fail''","2,N''x'',N''fail''"],"limit":0,"exec":2,"code":70000,"failed":2},
 	 {"name":"negative limit preserves legacy behavior","vectors":["1,N''x'',N''fail''","2,N''x'',N''fail''"],"limit":-1,"exec":2,"code":70000,"failed":2},
-	 {"name":"callback reset does not change snapshot","vectors":["1","2"],"callback":"EXEC test.clear_registrations;","exec":2},
-	 {"name":"callback scope switch does not change snapshot","vectors":["1","2"],"callback":"EXEC test.set_registration_scope N''session''; EXEC test.clear_registrations;","exec":2},
+	 {"name":"callback reset does not change snapshot","vectors":["1","2"],"callback":"EXEC test.clear_all_registrations;","exec":2},
+	 {"name":"callback scope switch does not change snapshot","vectors":["1","2"],"callback":"EXEC test.set_registration_scope N''session''; EXEC test.clear_all_registrations;","exec":2},
 	 {"name":"callback append does not add active cases","vectors":["1","2"],"callback":"EXEC test.vector N''[tests].[test.run@vt_vector]'',N''9'';","exec":2},
 	 {"name":"callback error aborts before invocation","vectors":["1"],"callback":"THROW 51073,''vt callback failure'',1;","exec":0,"code":51073,"summary":0,"completed":0,"started":0},
 	 {"name":"callback error rolls back transaction","vectors":["1"],"callback":"BEGIN TRAN; INSERT #vt_probe VALUES (1); THROW 51073,''vt callback failure'',1;","exec":0,"code":51073,"summary":0,"completed":0,"started":0},
@@ -150,8 +150,8 @@ BEGIN TRY
 	WHILE @i < @n
 	BEGIN
 		-- Arrange
-		EXEC test.set_registration_scope N'global'; EXEC test.clear_registrations;
-		EXEC test.set_registration_scope N'session'; EXEC test.clear_registrations;
+		EXEC test.set_registration_scope N'global'; EXEC test.clear_all_registrations;
+		EXEC test.set_registration_scope N'session'; EXEC test.clear_all_registrations;
 		TRUNCATE TABLE #vt_exec; TRUNCATE TABLE #vt_log; TRUNCATE TABLE #vt_probe;
 		SELECT @name = name, @scope = scope, @vectors = vectors, @target = COALESCE(target, N'vector'),
 			@callback = callback, @logger = logger, @limit = limit_failed,
@@ -249,7 +249,7 @@ BEGIN TRY
 	DECLARE @long_text nvarchar(max), @expected_call nvarchar(max);
 
 	-- Arrange
-	EXEC test.set_registration_scope N'global'; EXEC test.clear_registrations;
+	EXEC test.set_registration_scope N'global'; EXEC test.clear_all_registrations;
 	TRUNCATE TABLE #vt_exec; TRUNCATE TABLE #vt_log;
 	UPDATE #vt_control SET logger_failure = NULL;
 	SET @long_text = REPLICATE(CONVERT(nvarchar(max), N'x'), 7000)
@@ -328,7 +328,7 @@ BEGIN TRY
 
 	-- Arrange
 	EXEC sys.sp_set_session_context @key = N'ttest:vectors:scope', @value = N'invalid';
-	SET @invalid = N'["EXEC test.vector NULL,NULL;","EXEC test.clear_registrations;","EXEC test.run;"]';
+	SET @invalid = N'["EXEC test.vector NULL,NULL;","EXEC test.clear_all_registrations;","EXEC test.run;"]';
 	SET @i = 0;
 	WHILE @i < 3
 	BEGIN
@@ -350,7 +350,7 @@ BEGIN TRY
 	--N/A
 
 	-- Act
-	EXEC test.set_registration_scope N'global'; EXEC test.clear_registrations;
+	EXEC test.set_registration_scope N'global'; EXEC test.clear_all_registrations;
 
 	-- Assert
 	SELECT @current_scope = SESSION_CONTEXT(N'ttest:vectors:scope');

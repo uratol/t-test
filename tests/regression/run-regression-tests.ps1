@@ -203,7 +203,7 @@ BEGIN
     SET @missing = N'Framework objects not observed (including possible histogram collisions): ' + @missing;
     THROW 51091, @missing, 1;
 END;
-"@ 'FRAMEWORK_OBJECT_COVERAGE: 33/33'
+"@ 'FRAMEWORK_OBJECT_COVERAGE: 34/34'
         Write-Output $coverage
         $null = Invoke-RegressionSql -TargetDatabase master -Sql "DROP EVENT SESSION [$coverageSession] ON SERVER;"
         $coverageOwned = $false
@@ -245,7 +245,8 @@ END CATCH;
             'test.assert_schema_signature', 'test.assert_query_schemas_equal', 'test.log',
             'test.assert_not_equals', 'test.assert_like', 'test.assert_object_exists',
             'test.assert_object_does_not_exist', 'test.assert_empty_table', 'test.assert_equals_table',
-            'test.get_table_info', 'test.is_equals'
+            'test.get_table_info', 'test.is_equals', 'test.clear_registrations',
+            'test.clear_all_registrations', 'test.run'
         )) {
             $original = Read-Module $target
             $body = [regex]::Match($original, '(?im)^[ \t]*AS[ \t]*\r?$')
@@ -263,14 +264,14 @@ END CATCH;
                 try {
                     if ($target -eq 'test.log') {
                         & (Join-Path $PSScriptRoot 'logger-tests.ps1') -Server $Server -Database $database | Out-Null
-                    } elseif ($target -eq 'test.is_equals') {
+                    } elseif ($target -in @('test.is_equals', 'test.clear_registrations', 'test.clear_all_registrations', 'test.run')) {
                         $null = Invoke-RegressionSql (Get-Content -Raw (Join-Path $PSScriptRoot 'api-tests.sql')) 'API_PASS:'
                     } else {
                         $null = Invoke-RegressionSql $mutationAssertions 'ASSERTION_PASS: 141 cases'
                     }
                 }
                 catch {
-                    if ($_.Exception.Message -notmatch "Assertion case failed:|Logger case '|Equality compatibility alias changed behavior") { throw }
+                    if ($_.Exception.Message -notmatch "Assertion case failed:|Logger case '|Equality compatibility alias changed behavior|API check failed:") { throw }
                     $killed = $true
                 }
                 if (-not $killed) { throw "Undetected return-only mutation: $target" }
@@ -286,7 +287,7 @@ END CATCH;
         $null = Invoke-RegressionSql $assertions 'ASSERTION_PASS: 141 cases'
         & (Join-Path $PSScriptRoot 'logger-tests.ps1') -Server $Server -Database $database | Out-Null
         $null = Invoke-RegressionSql (Get-Content -Raw (Join-Path $PSScriptRoot 'api-tests.sql')) 'API_PASS:'
-        Write-Output 'PASS: 13/13 selected mutants detected; original modules restored and rechecked.'
+        Write-Output 'PASS: 16/16 selected mutants detected; original modules restored and rechecked.'
     }
 }
 finally {

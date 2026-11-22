@@ -95,11 +95,13 @@ EXEC test.dimension '[tests].[replicate@cases]', '@text', '["a","bb","ccc"]';
 EXEC test.run @test_names = N'[tests].[replicate@cases]';
 -- Eight invocations: the same two vectors, then six combinations.
 
-EXEC test.clear_registrations;
+EXEC test.clear_all_registrations;
 DROP PROCEDURE [tests].[replicate@cases];
 ```
 
-`test.clear_registrations` clears registrations, not procedures. A retained parameterized
+`test.clear_registrations @test_name` clears only one test's registrations;
+`test.clear_all_registrations` explicitly clears all registrations, not procedures.
+A retained parameterized
 procedure with required arguments must be registered again before an unfiltered
 run; otherwise its argumentless invocation reports a normal SQL execution error.
 Creating only the table for the source you use is sufficient. Keep both tables
@@ -288,7 +290,7 @@ EXEC test.set_registration_scope N'global';
 EXEC test.run @test_names = N'[tests].[replicate@cases]';
 ```
 
-`EXEC test.clear_registrations;` clears only the currently selected store. In global scope it
+`EXEC test.clear_all_registrations;` clears only the currently selected store. In global scope it
 deletes permanent registrations shared by all users. This is an explicit maintenance
 operation, not a required step before running saved configurations.
 To return to ad hoc registrations, call `EXEC test.set_registration_scope N'session';`.
@@ -507,7 +509,8 @@ quote their actual contents once for SQL, not their original JSON escape spellin
 | `test.dimension` | Register a new domain; reject a second registration of the same procedure/parameter without changing existing rows. |
 | Registering another procedure | Preserve all registrations for other procedures. |
 | `test.run` | Snapshot only the selected store; execute explicit cases first, then dimension combinations, without consuming configuration. |
-| `test.clear_registrations` | Delete all rows from whichever registration tables exist in the selected store; keep definitions and leave the other store untouched. |
+| `test.clear_registrations @test_name` | Delete only the named test's rows; reject missing/NULL names without deleting anything. |
+| `test.clear_all_registrations` | Explicitly delete all rows from available tables in the selected store; keep tables and scope, leaving the other store untouched. |
 | Connection closes | Session tables and scope selection disappear; permanent tables and their rows remain. A fresh connection defaults to global. |
 | Neither source registered for a selected test | Invoke it once without arguments, preserving current behavior. |
 
@@ -954,10 +957,12 @@ no partial domain remains. Do not catch errors to substitute SQL NULL or add
 special boolean/object checks. No staging table is needed. Permanent writers are
 serialized by the provisioning workflow, not a new framework lock protocol.
 
-### 3. test.clear_registrations: delete data, retain selection and tables
+### 3. Registration reset: delete data, retain selection and tables
 
 Capture scope once. For each table found by the probe, execute
-`DELETE FROM <resolved_name>`. A NULL probe is a no-op without permission
+`DELETE FROM <resolved_name> WHERE procedure_name = @canonical_test_name` for
+`test.clear_registrations`, after validating its required name. Only the explicit
+`test.clear_all_registrations` omits the filter. A NULL probe is a no-op without permission
 diagnosis; a native DELETE error propagates. Do not use DROP, TRUNCATE, clear
 SESSION_CONTEXT or touch the other store.
 Two deletes are not promised to be an atomic pair: a failed second delete is
@@ -966,9 +971,11 @@ savepoint logic solely for reset. Global reset is shared maintenance.
 
 ### 4. test.run: preserve discovery and freeze registrations
 
-Keep the exact seven-argument signature and the existing refusal to enter inside
+Keep the first seven argument positions and the existing refusal to enter inside
 a transaction. Preserve discovery JSON, filters, metadata visibility assumptions
-and selection multiplicity. Classification is by registered rows, not by whether
+and selection multiplicity. The tested-object selectors occupy positions eight/nine;
+case cleanup, suite setup and suite cleanup occupy ten through twelve.
+Classification is by registered rows, not by whether
 the procedure happens to declare parameters.
 
 Capture scope once. Before the first callback, copy selected registrations into

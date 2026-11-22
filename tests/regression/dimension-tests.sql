@@ -86,7 +86,7 @@ BEGIN TRY
 
 	-- Act
 	EXEC test.dimension NULL, NULL, NULL;
-	EXEC test.clear_registrations;
+	EXEC test.clear_all_registrations;
 
 	-- Assert
 	INSERT #dt_report VALUES ('missing session tables warn/skip; reset is a no-op', 'PASS');
@@ -110,7 +110,7 @@ BEGIN TRY
 	BEGIN
 		-- Arrange
 		EXEC test.set_registration_scope @scope;
-		EXEC test.clear_registrations;
+		EXEC test.clear_all_registrations;
 		IF @pass = 0
 			EXEC sys.sp_set_session_context @key = N'ttest:vectors:scope', @value = NULL;
 		TRUNCATE TABLE #dt_seen;
@@ -183,7 +183,7 @@ BEGIN TRY
 
 		-- Arrange
 		TRUNCATE TABLE #dt_seen; TRUNCATE TABLE #dt_log;
-		SET @sql = N'EXEC test.set_registration_scope N''' + IIF(@scope = N'global', N'session', N'global') + N'''; EXEC test.clear_registrations;';
+		SET @sql = N'EXEC test.set_registration_scope N''' + IIF(@scope = N'global', N'session', N'global') + N'''; EXEC test.clear_all_registrations;';
 
 		-- Act
 		EXEC test.run @target, @before_each_sql = @sql, @log_proc_name = N'test.dt_logger';
@@ -197,7 +197,7 @@ BEGIN TRY
 		TRUNCATE TABLE #dt_seen;
 
 		-- Act
-		EXEC test.run @target, @before_each_sql = N'EXEC test.clear_registrations;', @log_proc_name = N'test.dt_logger';
+		EXEC test.run @target, @before_each_sql = N'EXEC test.clear_all_registrations;', @log_proc_name = N'test.dt_logger';
 
 		-- Assert
 		IF (SELECT COUNT(*) FROM #dt_seen) <> 14
@@ -210,7 +210,7 @@ BEGIN TRY
 
 	-- Arrange
 	EXEC test.set_registration_scope N'session';
-	EXEC test.clear_registrations;
+	EXEC test.clear_all_registrations;
 	SET @values = NCHAR(9) + NCHAR(13) + NCHAR(10) + N' [1.2500,-0,1e-4,9223372036854775807]';
 
 	-- Act
@@ -235,7 +235,7 @@ BEGIN TRY
 	INSERT #dt_report VALUES ('JSON whitespace, numeric spelling, exponent and BIGINT precision', 'PASS');
 
 	-- Arrange
-	EXEC test.clear_registrations;
+	EXEC test.clear_all_registrations;
 	SET @long_text = REPLICATE(CONVERT(nvarchar(max), N'x'), 7000)
 		+ NCHAR(381) + NCHAR(0x4E2D) + N'O''Brien, Jr.' + NCHAR(9) + NCHAR(13) + NCHAR(10) + N'  ';
 	SET @values = N'["' + STRING_ESCAPE(@long_text, 'json') + N'"]';
@@ -255,7 +255,7 @@ BEGIN TRY
 	INSERT #dt_report VALUES ('long Unicode, apostrophes, controls, trailing spaces and full call logs', 'PASS');
 
 	-- Arrange
-	EXEC test.clear_registrations;
+	EXEC test.clear_all_registrations;
 	EXEC test.dimension @target, N'@text', N'[null,"NULL","GETDATE()","","a\"b","c\\d","same","same"]';
 	TRUNCATE TABLE #dt_seen;
 
@@ -274,7 +274,7 @@ BEGIN TRY
 		THROW 51091, 'JSON string mapping, NULL or duplicate values changed.', 1;
 	INSERT #dt_report VALUES ('NULL vs text, no expression evaluation, escaping and duplicate values', 'PASS');
 
-	EXEC test.clear_registrations;
+	EXEC test.clear_all_registrations;
 	SET @invalid = N'[
 	 "EXEC test.dimension NULL,N''@number'',N''[1]'';",
 	 "EXEC test.dimension N''[tempdb].[tests].[test.run@dt_a]'',N''@number'',N''[1]'';",
@@ -318,7 +318,7 @@ BEGIN TRY
 	INSERT #dt_report VALUES ('invalid names/JSON/empty domain; duplicate registration preserves rows', 'PASS');
 
 	-- Arrange
-	EXEC test.clear_registrations;
+	EXEC test.clear_all_registrations;
 	SET @code = 0;
 
 	-- Act
@@ -383,7 +383,7 @@ BEGIN TRY
 	-- Assert
 	IF @code <> 515 OR (SELECT callbacks FROM #dt_control) <> 0 OR EXISTS (SELECT 1 FROM #dt_seen)
 		THROW 51091, 'Oversized generated arguments reached a callback or test.', 1;
-	EXEC test.clear_registrations;
+	EXEC test.clear_all_registrations;
 	INSERT #dt_report VALUES ('shared generated-argument size limit aborts before invocation', 'PASS');
 
 	-- Arrange
@@ -417,7 +417,7 @@ BEGIN TRY
 	INSERT #dt_report VALUES ('dimension assertion, unexpected error and success classification', 'PASS');
 
 	-- Arrange
-	EXEC test.clear_registrations;
+	EXEC test.clear_all_registrations;
 	EXEC test.vector @target, N'@mode=N''fail''';
 	EXEC test.dimension @target, N'@mode', N'["fail","fail","fail"]';
 	TRUNCATE TABLE #dt_seen; TRUNCATE TABLE #dt_log;
@@ -435,7 +435,7 @@ BEGIN TRY
 	INSERT #dt_report VALUES ('failure limit spans explicit/dimension phases and logs completion', 'PASS');
 
 	-- Arrange
-	EXEC test.clear_registrations;
+	EXEC test.clear_all_registrations;
 	EXEC test.dimension @target, N'@mode', N'["rollback","rollback"]';
 	TRUNCATE TABLE #dt_seen;
 
@@ -448,7 +448,7 @@ BEGIN TRY
 	INSERT #dt_report VALUES ('test-owned rollback preserves frozen dimensions and queue', 'PASS');
 
 	-- Arrange
-	EXEC test.clear_registrations;
+	EXEC test.clear_all_registrations;
 	EXEC test.dimension @target, N'@number', N'[1,2]';
 	SET @names = @target + N'|' + @target;
 	TRUNCATE TABLE #dt_seen; TRUNCATE TABLE #dt_log;
@@ -465,7 +465,7 @@ BEGIN TRY
 	INSERT #dt_report VALUES ('dimension-only duplicate selection preserves legacy attempt timing', 'PASS');
 
 	-- Arrange
-	EXEC test.clear_registrations;
+	EXEC test.clear_all_registrations;
 	EXEC test.dimension @target, N'@number', N'["not-a-number"]';
 	TRUNCATE TABLE #dt_seen; TRUNCATE TABLE #dt_log;
 	SET @code = 0;
@@ -481,7 +481,7 @@ BEGIN TRY
 	INSERT #dt_report VALUES ('dimension conversion errors are unexpected errors, not assertions', 'PASS');
 
 	-- Arrange
-	EXEC test.clear_registrations;
+	EXEC test.clear_all_registrations;
 	SET @sql = N'CREATE PROC [tests].[test.run@dt_overflow] ';
 	SET @i = 0;
 	WHILE @i < 63
@@ -552,7 +552,7 @@ BEGIN TRY
 	INSERT #dt_report VALUES ('excluded overflowing definitions do not enter preflight', 'PASS');
 
 	-- Arrange
-	EXEC test.clear_registrations;
+	EXEC test.clear_all_registrations;
 	EXEC test.dimension @target, N'@text', N'["session"]';
 	EXEC test.set_registration_scope N'global';
 	EXEC test.dimension @target, N'@text', N'["global"]';
@@ -569,7 +569,7 @@ BEGIN TRY
 	--N/A
 
 	-- Act
-	EXEC test.clear_registrations;
+	EXEC test.clear_all_registrations;
 
 	-- Assert
 	SELECT @current_scope = SESSION_CONTEXT(N'ttest:vectors:scope');
@@ -586,7 +586,7 @@ BEGIN TRY
 	BEGIN
 		-- Arrange
 		EXEC test.set_registration_scope @scope;
-		EXEC test.clear_registrations;
+		EXEC test.clear_all_registrations;
 		EXEC test.vector @target, N'1';
 		EXEC test.dimension @target, N'@number', N'[1]';
 		EXEC test.vector N'[tests].[test.run@dt_b]', N'2';
