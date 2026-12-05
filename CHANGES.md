@@ -31,6 +31,38 @@ Fabric validation of every optional package or an instrumented coverage percenta
 An earlier user-reported Fabric run covered 43 groups, zero failures and five inherited
 bugs; that historical result predates the current fixes.
 
+## Review fixes: error identity and localized reporting
+
+`assert_error` rejects only the exact `fail_no_error` identity: error 70001, state 1,
+and message `Unit-test fail: <<No error>>`. Genuine conversion/application errors
+containing that fragment are accepted when their requested filters match.
+Basic verification now exercises these collisions and retains sentinel rejection.
+
+SQL Server runner classification derives the conversion-message wrapper in the
+current language, so legacy `test.fail` calls remain assertion failures in localized
+sessions. Native regressions cover assertion/ordinary conversion failures in English
+and French across static, vector and dimension calls. Fabric diagnostics remain
+unchanged; these native checks are not a Warehouse execution claim.
+
+The custom-logger recipe now includes a complete forwarding procedure and distinguishes
+registered-case start/completion events from static progress and summary output.
+
+## Review fixes: schema identity and executable recipes
+
+Schema assertions now compare signature byte lengths as well as binary content,
+so a trailing U+0000 cannot produce a false PASS. Metadata probes reject unqualified
+object dependencies with assertion error 70001 instead of silently resolving them
+in the `test` schema. Use `dbo.Customer`, not `Customer`; CTE names remain supported.
+Dependency inspection also requires catalog-read permissions documented in the API.
+
+The invalid-data example verifies each rule's assertion number/message before
+checking aggregate runner failure. Session registration and fixture hook recipes
+now include complete setup, execution and cleanup. Native regression controls run
+those Markdown examples and reject always-passing or unexpected-error validators;
+email regex execution still needs SQL Server 2025/170+ or a Fabric endpoint.
+Preflight documentation distinguishes guards before hooks from invalid/duplicate
+static names handled during execution.
+
 ## Safe registration reset and explicit lifecycle
 
 `test.clear_registrations @test_name` now requires a valid discovered name. NULL raises
@@ -48,7 +80,8 @@ all means one selected `test.run`, not one procedure or connection.
 
 Cleanup is attempted after partial setup, errors and failure-limit stops, at most once
 per level. Primary failures survive secondary cleanup warnings; failed case cleanup
-stops subsequent cases. No hooks run for zero cases or preflight errors.
+stops subsequent cases. No hooks run for zero cases or preflight guards; invalid
+include names and duplicate static names are execution-time errors and can run hooks.
 Registration snapshots precede setup. No implicit transactions or automatic
 `SetUp`/`TearDown` discovery were introduced.
 Regression checks cover ordered lifecycle success/failure, snapshot stability and
@@ -81,7 +114,7 @@ worktables. The regression script rejects implicit transactions before creating 
 Temporary-name detection checks the ASCII code point, so width-insensitive collations
 cannot misclassify permanent fullwidth-hash names. LIKE failures include bounded
 Unicode-safe value previews and byte lengths rather than losing the actual value.
-Native assertion regressions now cover 141 cases and twelve selected RETURN-only
+Native assertion regressions now cover 149 cases and twelve selected RETURN-only
 mutation controls. The existing seventeen basic procedures and package execution
 counts remain unchanged. These additions are not a drop-in tSQLt API and have not
 been executed against Fabric Warehouse.
@@ -310,8 +343,9 @@ not compared.
 Both reuse `test.get_query_schema`, which creates and cleans a uniquely named
 view in schema `test` and reads catalog metadata without executing SELECT rows.
 This shared SQL Server/Fabric path avoids scalar `FOR JSON` and `INSERT EXEC`.
-It requires view-compatible queries, `CREATE VIEW` and permission to alter
-schema `test`. CTEs are supported; ORDER BY requires TOP or OFFSET.
+It requires view-compatible queries with schema-qualified object references,
+`CREATE VIEW`, permission to alter schema `test`, and dependency-catalog permissions
+documented in the API. CTEs are supported; ORDER BY requires TOP or OFFSET.
 
 The standalone SELECT-star package uses these built-in assertions for 50 independent
 query contracts in 18 procedures, mainly over `sys.objects`. Each compares an explicit

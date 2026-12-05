@@ -134,6 +134,8 @@ END CATCH;
 
 Schema assertions check ordered column names/types, not values, row counts,
 nullability, or collation. Never use them as substitutes for required data checks.
+Schema-qualify object references, such as `FROM dbo.Customer`: unqualified objects
+are rejected to prevent binding in the probe's `test` schema.
 
 - `assert_schema_signature` checks an independently written schema contract.
 - `assert_query_schemas_equal` compares two projections; different data can still

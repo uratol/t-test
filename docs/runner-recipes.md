@@ -16,6 +16,7 @@ Use a dedicated test database; SQL Server checks do not prove Fabric execution.
 - [Replace the logger](#replace-the-logger)
 - [Add vectors to dimension combinations](#add-vectors-to-dimension-combinations)
 - [Choose global or session registrations](#choose-global-or-session-registrations)
+- [Own a fixture with setup and cleanup hooks](#own-a-fixture-with-setup-and-cleanup-hooks)
 
 ## Name a physical or conceptual test
 
@@ -117,22 +118,58 @@ See [test.run](api.md#testrun) for all selectors.
 
 ## Replace the logger
 
-Pass an existing logger through `@log_proc_name`. This example requires
-`[test_output].[log]` outside test containers.
+Pass an existing logger through `@log_proc_name`. This complete example installs
+`[test_output].[log]` outside test containers and forwards to the default logger.
+Use a dedicated demo database; review any existing logger before replacing it.
 
-- The custom procedure must accept the named arguments used by the runner; follow
-  the full [test.log signature](api.md#testlog), including its optional defaults.
-- Case start/completion events carry the full EXEC text in `@data`, including saved
-  arguments; completion identifies PASS, FAILED, or ERROR.
+- The forwarding procedure preserves the full `test.log` signature and defaults,
+  including `%1` through `%4`, their values and the long `@data` payload.
+- `@log_proc_name` routes registered POWER cases through this logger; their
+  start/completion events include full EXEC text and PASS, FAILED, or ERROR.
 
 ```sql
+IF SCHEMA_ID(N'test_output') IS NULL
+    EXEC(N'CREATE SCHEMA test_output AUTHORIZATION dbo;');
+GO
+CREATE OR ALTER PROCEDURE test_output.log
+    @message nvarchar(max) = NULL,
+    @data nvarchar(max) = NULL,
+    @severity nvarchar(8) = N'debug',
+    @p1 sql_variant = N'!unassigned',
+    @p2 sql_variant = N'!unassigned',
+    @p3 sql_variant = N'!unassigned',
+    @p4 sql_variant = N'!unassigned',
+    @p1_str nvarchar(max) = N'!unassigned',
+    @p2_str nvarchar(max) = N'!unassigned',
+    @p3_str nvarchar(max) = N'!unassigned',
+    @p4_str nvarchar(max) = N'!unassigned',
+    @proc_id int = NULL,
+    @rowcount int = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    EXEC test.log @message = @message, @data = @data, @severity = @severity,
+        @p1 = @p1, @p2 = @p2, @p3 = @p3, @p4 = @p4,
+        @p1_str = @p1_str, @p2_str = @p2_str, @p3_str = @p3_str, @p4_str = @p4_str,
+        @proc_id = @proc_id, @rowcount = @rowcount;
+END;
+GO
+EXEC test.set_registration_scope N'global';
+EXEC test.run
+    @test_names = N'[tests].[power@vectors]',
+    @log_proc_name = N'[test_output].[log]';
+
 EXEC test.run
     @test_names = N'[tests].[test.assert_null]',
     @log_proc_name = N'[test_output].[log]';
 ```
 
-Preserve `%1` through `%4` and their `@pN`/`@pN_str` arguments when forwarding
-messages; use `@data` for long payloads. The default is `test.log`.
+With standard registrations, expect four POWER PASS cases with start/completion
+events, then one static PASS. Start/completion logger events are emitted only for
+registered vectors and dimension cases. Static tests print progress/PASS directly
+and send failure/summary messages to the logger, not those paired events.
+This block does not reset or modify saved registrations. The forwarding logger
+remains installed; keep it outside schemas passed to `@test_schemas`.
 Logging severity `error` does not fail a test, but a throwing logger can abort the run.
 Do not send sensitive argument values to shared logs.
 
@@ -174,19 +211,137 @@ calling batch using the [vector](api.md#testvector) and [dimension](api.md#testd
 column definitions, not inside a procedure or hook. Missing session stores do not
 fall back to global cases.
 
-The following SQL Server-only block demonstrates scope selection, not a complete
-registration or test run:
+Run this complete SQL Server-only example in one fresh connection to a dedicated
+test database. It refuses existing caller stores or a procedure with the demo name.
+Expected: **five PASS cases** (two vectors plus three one-parameter domain cases).
+The expected values are a literal lookup, not a second call to `ABS`.
 
-- `test.set_registration_scope N'session'` selects the caller-owned temporary stores.
-- Restore `global` before reusing a pooled connection, including after a failed run;
-  Fabric Warehouse always uses global and rejects session selection.
+- Create both temporary stores in the outer calling batch; `test.vector` and
+  `test.dimension` register only this connection's cases.
+- Success and failure paths restore `global` and remove only the demo's procedure
+  and stores. Global registrations, including shipped POWER cases, are unchanged.
 
 ```sql
-EXEC test.set_registration_scope @scope = N'session';
--- Register and run cases using the caller-created temporary stores.
+IF OBJECT_ID(N'tempdb..#test_vectors') IS NOT NULL
+    OR OBJECT_ID(N'tempdb..#test_dimension_values') IS NOT NULL
+    OR OBJECT_ID(N'[tests].[abs@recipe_session]') IS NOT NULL
+    THROW 51090, 'Use a fresh connection and unused session demo name.', 1;
+GO
+CREATE PROCEDURE [tests].[abs@recipe_session] @input int
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @expected int, @actual int;
+
+    -- Arrange
+    SET @expected = CASE @input WHEN -7 THEN 7 WHEN 0 THEN 0 WHEN 9 THEN 9 END;
+
+    -- Act
+    SET @actual = ABS(@input);
+
+    -- Assert
+    EXEC test.assert_equals N'ABS must match the independent lookup', @expected, @actual;
+END;
+GO
+BEGIN TRY
+    CREATE TABLE #test_vectors (
+        procedure_name varchar(2048) COLLATE Latin1_General_100_BIN2_UTF8 NOT NULL,
+        parameters varchar(max) COLLATE Latin1_General_100_BIN2_UTF8 NOT NULL
+    );
+    CREATE TABLE #test_dimension_values (
+        procedure_name varchar(2048) COLLATE Latin1_General_100_BIN2_UTF8 NOT NULL,
+        parameter_name varchar(512) COLLATE Latin1_General_100_BIN2_UTF8 NOT NULL,
+        value varchar(max) COLLATE Latin1_General_100_BIN2_UTF8 NOT NULL
+    );
+    EXEC test.set_registration_scope @scope = N'session';
+    EXEC test.vector N'[tests].[abs@recipe_session]', N'-7';
+    EXEC test.vector N'[tests].[abs@recipe_session]', N'9';
+    EXEC test.dimension N'[tests].[abs@recipe_session]', N'@input', N'[-7,0,9]';
+    EXEC test.run @test_names = N'[tests].[abs@recipe_session]';
+END TRY
+BEGIN CATCH
+    EXEC test.set_registration_scope @scope = N'global';
+    DROP TABLE IF EXISTS #test_vectors, #test_dimension_values;
+    DROP PROCEDURE [tests].[abs@recipe_session];
+    THROW;
+END CATCH;
 EXEC test.set_registration_scope @scope = N'global';
+DROP TABLE #test_vectors, #test_dimension_values;
+DROP PROCEDURE [tests].[abs@recipe_session];
 ```
 
-For setup/cleanup hooks and their failure behavior, see
-[test.run lifecycle hooks](api.md#testrun). No automatic transaction isolation or
-hidden SetUp/TearDown discovery is provided.
+Fabric Warehouse uses global storage and rejects session selection.
+
+## Own a fixture with setup and cleanup hooks
+
+This complete example owns a new `runner_fixture` schema and one static procedure
+in a dedicated demo database. It uses a persistent fixture table on both SQL Server
+and Fabric Warehouse; it does not depend on dynamic-hook #temp visibility.
+Expected: one PASS, then a deliberately failed partial setup whose cleanup empties
+the table. All demo objects are removed before returning.
+
+- `before_each` inserts the case input; `after_each` deletes it even when setup
+  raises an error. Suite hooks assert that no fixture rows leak between runs.
+- The outer owner drops its procedure, table and schema on success or failure.
+  This is explicit cleanup, not automatic transaction rollback or hidden SetUp.
+
+```sql
+IF SCHEMA_ID(N'runner_fixture') IS NOT NULL
+    OR OBJECT_ID(N'[tests].[fixture@recipe_hooks]') IS NOT NULL
+    THROW 51090, 'Use unused fixture schema and procedure names.', 1;
+EXEC(N'CREATE SCHEMA runner_fixture AUTHORIZATION dbo;');
+CREATE TABLE runner_fixture.Cases (value varchar(20) NOT NULL);
+GO
+CREATE PROCEDURE [tests].[fixture@recipe_hooks]
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @actual varchar(20), @rows int;
+
+    -- Arrange
+    --N/A
+
+    -- Act
+    SELECT @rows = COUNT(*) FROM runner_fixture.Cases;
+    SELECT @actual = UPPER(value) FROM runner_fixture.Cases;
+
+    -- Assert
+    EXEC test.assert_equals N'Exactly one case input', 1, @rows;
+    EXEC test.assert_equals N'Uppercase case input', 'READY', @actual;
+END;
+GO
+BEGIN TRY
+    EXEC test.run @test_names = N'[tests].[fixture@recipe_hooks]',
+        @before_all_sql = N'EXEC test.assert_empty_table N''Fixture starts empty'', N''runner_fixture.Cases'';',
+        @before_each_sql = N'INSERT runner_fixture.Cases VALUES (''ready'');',
+        @after_each_sql = N'DELETE FROM runner_fixture.Cases;',
+        @after_all_sql = N'EXEC test.assert_empty_table N''Fixture ends empty'', N''runner_fixture.Cases'';';
+
+    BEGIN TRY
+        EXEC test.run @test_names = N'[tests].[fixture@recipe_hooks]',
+            @before_each_sql = N'INSERT runner_fixture.Cases VALUES (''ready''); THROW 51091, ''Deliberate partial setup failure'', 1;',
+            @after_each_sql = N'DELETE FROM runner_fixture.Cases;',
+            @after_all_sql = N'EXEC test.assert_empty_table N''Failed setup was cleaned'', N''runner_fixture.Cases'';';
+        EXEC test.fail_no_error;
+    END TRY
+    BEGIN CATCH
+        EXEC test.assert_error N'Partial setup must fail with its original error',
+            @expected_number = 51091,
+            @expected_message_pattern = N'Deliberate partial setup failure';
+    END CATCH;
+    EXEC test.assert_empty_table N'No leaked fixture rows', N'runner_fixture.Cases';
+END TRY
+BEGIN CATCH
+    DROP PROCEDURE [tests].[fixture@recipe_hooks];
+    DROP TABLE runner_fixture.Cases;
+    DROP SCHEMA runner_fixture;
+    THROW;
+END CATCH;
+DROP PROCEDURE [tests].[fixture@recipe_hooks];
+DROP TABLE runner_fixture.Cases;
+DROP SCHEMA runner_fixture;
+```
+
+For [lifecycle details](api.md#testrun), distinguish preflight guards from invalid
+static names: an unmatched include name/pattern or duplicate static name can run
+hooks before error 50000. Hook SQL must be safe even if no test body runs.

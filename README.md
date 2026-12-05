@@ -155,6 +155,10 @@ coordinate setup/cleanup without automatic transactions or hidden SetUp discover
 Cross-session and external effects are not automatically undone by rollback.
 See the [hook parameters and failure rules](docs/api.md#testrun).
 
+Schema assertions require schema-qualified object references (`dbo.Customer`, not
+`Customer`) and [metadata-probe permissions](docs/api.md#testassert_query_schemas_equal).
+CTE names and derived-table aliases remain unqualified.
+
 **Fabric restrictions matter:** session registration is unavailable; table assertions
 require persistent tables/views, not `#temp` inputs. Scalar `FOR JSON` result capture
 is not a validated Warehouse path. SELECT-star sample operators require Fabric.

@@ -363,6 +363,8 @@ Checks `ERROR_NUMBER()`, `ERROR_MESSAGE()` and `ERROR_STATE()` inside CATCH.
 NULL or DEFAULT skips an individual filter, but a genuine caught error is still
 required. The message filter uses SQL LIKE, not literal equality.
 Calls outside CATCH and the `fail_no_error` sentinel are rejected.
+The sentinel is specifically error 70001, state 1, with the exact message
+`Unit-test fail: <<No error>>`; that fragment inside another error is not a sentinel.
 
 **Syntax**
 
@@ -437,13 +439,18 @@ not compared. Even empty results have a schema.
 The shared metadata reader `test.get_query_schema` creates a uniquely named view in
 `test`, reads its catalog metadata and drops it before comparison. SELECT rows
 are not executed. No scalar `FOR JSON`, `INSERT EXEC` or result table is needed.
-The caller needs `CREATE VIEW`, permission to alter the `test` schema, and access
-to the referenced objects.
+The caller needs `CREATE VIEW`, permission to alter the `test` schema, access
+to the referenced objects, and permission to read `sys.sql_expression_dependencies`
+(documented permissions: database `VIEW DEFINITION` and `SELECT` on that catalog view).
 
 Supply trusted, single, view-compatible SELECT queries with unique named output
 columns. CTEs and UNION are supported; leading/trailing semicolons and surrounding
 whitespace are accepted. ORDER BY needs TOP or OFFSET, as in a view. Caller-local
 variables, temporary tables and multiple-statement batches are not supported.
+Schema-qualify referenced objects, for example `FROM dbo.Customer`, not
+`FROM Customer`. The probe's `test` schema could otherwise bind a different object
+than a caller's query. Unqualified object dependencies raise assertion error 70001;
+CTE names and derived-table aliases do not require schema qualification.
 Native query/permission errors propagate; a schema mismatch raises error 70001.
 
 ```sql
@@ -470,7 +477,8 @@ EXEC test.assert_schema_signature
 ```
 
 NULL, empty and whitespace-only queries/signatures fail assertions. Nonempty
-signatures are not trimmed or normalized; canonical spacing remains significant.
+signatures are not trimmed or normalized; canonical spacing and byte length remain
+significant, including a trailing U+0000.
 Schema-probe views
 are cleaned on success and when query processing raises an error. These helpers
 are schema assertions, not substitutes for result-data assertions.
@@ -638,6 +646,7 @@ SELECT test.format_message(
 Always raises an assertion failure with the `Unit-test fail:` marker. Its declared
 return type is int, but it does not return successfully. The runner classifies
 this as an assertion failure rather than an unexpected exception.
+On SQL Server, this classification also supports localized conversion-error messages.
 
 **Syntax**
 
@@ -789,8 +798,14 @@ Changing scope or registration rows in a hook affects later runs, not this run.
 
 All hooks are optional trusted SQL batches, executed with `sys.sp_executesql`.
 No automatic `SetUp`/`TearDown` discovery or tSQLt-style transaction isolation is provided.
-Zero planned cases and preflight errors run no hooks. Once execution starts, cleanup
-is attempted at most once at each level, including after setup failures.
+Zero planned cases run no hooks. Preflight guards run before hooks: transaction and
+scope checks, an explicitly requested container with no discovered procedures, and
+registration snapshot/case-count validation. These failures run no hooks.
+An unmatched include name/pattern is instead handled as an invalid static case
+during execution; setup and cleanup hooks can run before error 50000.
+Duplicate static names are also execution-time errors, not preflight guards.
+Once execution starts, cleanup is attempted at most once at each level, including
+after setup failures.
 Case cleanup happens before moving to another case or stopping at the failure limit.
 Suite cleanup happens before final reporting.
 

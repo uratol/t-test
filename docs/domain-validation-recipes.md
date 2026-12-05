@@ -202,35 +202,55 @@ or lifecycle hook is needed.
 ## Try invalid data safely
 
 In the disposable fixture, row 4 has a malformed email and row 5 repeats `Customer A`.
-Expect two assertion failures, not missing-object/column errors.
+First prove that each rule independently raises its expected assertion, then expect
+two failed cases from the combined runner, not missing-object/column errors.
 
-- `test.run` reports each failed rule and raises aggregate error 70000; the demo
-  catches that expected error and rejects an unexpected successful run.
+- Direct rule calls plus `test.assert_error` verify each assertion's number and
+  message; `test.fail_no_error` rejects a validator that silently passes.
 - Targeted DELETE removes only the two added demo rows, then the rules must pass
-  again; do not use this insert/delete example against production customer data.
+  again. The runner's aggregate 70000 alone does not prove both rules failed.
 
 ```sql
 INSERT dbo.DimCustomer (CustomerID, CustomerName, Email)
 VALUES (4, 'Customer D', 'not-an-email'),
        (5, 'Customer A', 'customer.a2@example.com');
 
-DECLARE @failed bit = 0;
 BEGIN TRY
-    EXEC test.run @test_names = N'[tests].dbo.DimCustomer@%';
+    BEGIN TRY
+        EXEC [tests].[dbo.DimCustomer@email_is_valid];
+        EXEC test.fail_no_error;
+    END TRY
+    BEGIN CATCH
+        EXEC test.assert_error N'The email rule must reject the malformed email',
+            @expected_number = 70001,
+            @expected_message_pattern = N'Unit-test fail: DimCustomer emails must match the email pattern%';
+    END CATCH;
+
+    BEGIN TRY
+        EXEC [tests].[dbo.DimCustomer@name_is_unique];
+        EXEC test.fail_no_error;
+    END TRY
+    BEGIN CATCH
+        EXEC test.assert_error N'The uniqueness rule must reject the repeated name',
+            @expected_number = 70001,
+            @expected_message_pattern = N'Unit-test fail: DimCustomer names must be unique%';
+    END CATCH;
+
+    BEGIN TRY
+        EXEC test.run @test_names = N'[tests].[dbo.DimCustomer@email_is_valid]|[tests].[dbo.DimCustomer@name_is_unique]';
+        EXEC test.fail_no_error;
+    END TRY
+    BEGIN CATCH
+        EXEC test.assert_error N'The two rejected rules must fail the combined run',
+            @expected_number = 70000;
+    END CATCH;
 END TRY
 BEGIN CATCH
-    IF ERROR_NUMBER() <> 70000
-    BEGIN
-        DELETE dbo.DimCustomer WHERE CustomerID IN (4, 5);
-        THROW;
-    END;
-    SET @failed = 1;
+    DELETE dbo.DimCustomer WHERE CustomerID IN (4, 5);
+    THROW;
 END CATCH;
 
 DELETE dbo.DimCustomer WHERE CustomerID IN (4, 5);
-IF @failed = 0
-    THROW 51090, 'The invalid demo rows were not rejected.', 1;
-
 EXEC test.run @test_names = N'[tests].dbo.DimCustomer@%';
 ```
 

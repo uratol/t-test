@@ -130,8 +130,8 @@ ALTER EVENT SESSION [$coverageSession] ON SERVER STATE = START;
     Write-Output 'PASS: API signatures, named arguments and compatibility alias.'
 
     $assertions = Get-Content -Raw (Join-Path $PSScriptRoot 'assertion-tests.sql')
-    $null = Invoke-RegressionSql $assertions 'ASSERTION_PASS: 141 cases'
-    Write-Output 'PASS: 141 assertion contracts and probe cleanup.'
+    $null = Invoke-RegressionSql $assertions 'ASSERTION_PASS: 149 cases'
+    Write-Output 'PASS: 149 assertion contracts and probe cleanup.'
     $null = Invoke-RegressionSql -TargetDatabase master -Sql @"
 IF DB_ID(N'$collationDatabase') IS NOT NULL
     THROW 51090, 'Refusing to reuse the width-collation database.', 1;
@@ -141,11 +141,11 @@ CREATE DATABASE [$collationDatabase] COLLATE Japanese_XJIS_100_CI_AS;
     Write-Output "Created width-collation database: $collationDatabase"
     $null = Invoke-RegressionSql -TargetDatabase $collationDatabase `
         -Sql (Get-Content -Raw (Join-Path $repo 'install.sql')) -Expected 'Installation and tests complete\.'
-    $null = Invoke-RegressionSql -TargetDatabase $collationDatabase -Sql $assertions -Expected 'ASSERTION_PASS: 141 cases'
+    $null = Invoke-RegressionSql -TargetDatabase $collationDatabase -Sql $assertions -Expected 'ASSERTION_PASS: 149 cases'
     $null = Invoke-RegressionSql -TargetDatabase master -Sql "DROP DATABASE [$collationDatabase];"
     $collationOwned = $false
     Write-Output "Dropped width-collation database: $collationDatabase"
-    Write-Output 'PASS: 141 assertion contracts under width-insensitive Japanese collation.'
+    Write-Output 'PASS: 149 assertion contracts under width-insensitive Japanese collation.'
     & (Join-Path $PSScriptRoot 'logger-tests.ps1') -Server $Server -Database $database
     $null = Invoke-RegressionSql (Get-Content -Raw (Join-Path $PSScriptRoot 'run-framework-coverage-tests.sql')) `
         'PASSED\s+49\s+0\s+0' -DuplicateErrors
@@ -267,7 +267,7 @@ END CATCH;
                     } elseif ($target -in @('test.is_equals', 'test.clear_registrations', 'test.clear_all_registrations', 'test.run')) {
                         $null = Invoke-RegressionSql (Get-Content -Raw (Join-Path $PSScriptRoot 'api-tests.sql')) 'API_PASS:'
                     } else {
-                        $null = Invoke-RegressionSql $mutationAssertions 'ASSERTION_PASS: 141 cases'
+                        $null = Invoke-RegressionSql $mutationAssertions 'ASSERTION_PASS: 149 cases'
                     }
                 }
                 catch {
@@ -284,7 +284,7 @@ END CATCH;
                 }
             }
         }
-        $null = Invoke-RegressionSql $assertions 'ASSERTION_PASS: 141 cases'
+        $null = Invoke-RegressionSql $assertions 'ASSERTION_PASS: 149 cases'
         & (Join-Path $PSScriptRoot 'logger-tests.ps1') -Server $Server -Database $database | Out-Null
         $null = Invoke-RegressionSql (Get-Content -Raw (Join-Path $PSScriptRoot 'api-tests.sql')) 'API_PASS:'
         Write-Output 'PASS: 16/16 selected mutants detected; original modules restored and rechecked.'

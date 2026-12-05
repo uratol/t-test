@@ -121,10 +121,10 @@ mutation score. No checked-in CI or line/branch coverage configuration is includ
 | Harness | Scope |
 | --- | --- |
 | [api-tests.sql](../tests/regression/api-tests.sql) | Signatures, named calls, registration and seven independent equality-alias cases |
-| [assertion-tests.sql](../tests/regression/assertion-tests.sql) | 141 cases for data/schema assertions, LIKE, object names, duplicate rows, code pages, binary lengths, offsets, limits and cleanup |
+| [assertion-tests.sql](../tests/regression/assertion-tests.sql) | 149 cases for data/schema assertions, qualified metadata binding, exact signatures, LIKE, object names, duplicate rows, code pages, binary lengths, offsets, limits and cleanup |
 | [logger-tests.ps1](../tests/regression/logger-tests.ps1) | 13 exact output cases for formatting, chunks, trailing spaces, Unicode and metadata |
 | [installation-tests.ps1](../tests/regression/installation-tests.ps1) | Transaction guards with XACT_ABORT OFF/ON and outer CATCH, legacy retirement and preservation on repeated uninstall |
-| [runner-tests.ps1](../tests/regression/runner-tests.ps1) | Discovery, filters, registrations, hooks, failures and reporting; no Fabric syntax execution |
+| [runner-tests.ps1](../tests/regression/runner-tests.ps1) | Discovery, filters, registrations, hooks, localized failure classification, executable logger/session/fixture recipes and negative-domain controls; no Fabric syntax or email regex execution |
 | [select-star-package-tests.ps1](../tests/regression/select-star-package-tests.ps1) | Definition-only install, repeatable registration and native schema match/mismatch |
 
 The release harness includes these checks. When running individual PowerShell

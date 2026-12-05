@@ -6,12 +6,17 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 
-function Invoke-CheckSql([string] $Sql) {
+function Invoke-CheckSql([string] $Sql, [string] $Expected = '', [int] $ExpectedError = 0) {
     $file = [System.IO.Path]::GetTempFileName()
     try {
         [System.IO.File]::WriteAllText($file, $Sql)
         $output = & sqlcmd -S $Server -d $Database -E -C -l 10 -b -i $file 2>&1
-        if ($LASTEXITCODE -ne 0) {
+        $text = $output -join "`n"
+        $wrongExit = if ($ExpectedError) {
+            $LASTEXITCODE -eq 0 -or $text -notmatch "(?m)^Msg $ExpectedError," -or
+                $text -match "(?m)^Msg (?!$ExpectedError,)\d+,"
+        } else { $LASTEXITCODE -ne 0 }
+        if ($wrongExit -or ($Expected -and $text -notmatch $Expected)) {
             throw ($output | Select-Object -Last 20 | Out-String)
         }
     }
@@ -22,6 +27,14 @@ function Invoke-CheckSql([string] $Sql) {
 
 function Sql-Literal([string] $Text) {
     return "N'" + $Text.Replace("'", "''") + "'"
+}
+
+function Read-RecipeSql([string] $Markdown, [string] $Heading) {
+    $section = [regex]::Match($Markdown,
+        '(?ms)^## ' + [regex]::Escape($Heading) + '\r?\n(.*?)(?=^## |\z)').Groups[1].Value
+    $sql = [regex]::Match($section, '(?ms)^```sql\r?\n(.*?)^```').Groups[1].Value
+    if (-not $sql) { throw "Complete SQL recipe is missing: $Heading" }
+    return $sql
 }
 
 $id = [guid]::NewGuid().ToString('N')
@@ -43,6 +56,10 @@ $procedures = [ordered]@{
     "[$schema].[literal%_]]quoted]" = "AS INSERT #runner_script_audit VALUES ('literal');"
     "[$schema].[vector@case]" = "@n int = 0 AS INSERT #runner_script_audit VALUES (CONCAT('v', @n));"
     "[$failureSchema].[lifecycle@failure]" = "AS BEGIN INSERT #runner_script_audit VALUES ('body_failure'); THROW 70001, 'Unit-test fail: lifecycle body failure', 1; END;"
+    "[$failureSchema].[classification@case]" = "AS RETURN;"
+    "[$failureSchema].[log]" = "AS RETURN;"
+    "[$failureSchema].[$failureSchema.DimCustomer@email_is_valid]" = "AS RETURN;"
+    "[$failureSchema].[$failureSchema.DimCustomer@name_is_unique]" = "AS RETURN;"
     "[$failureSchema].[lifecycle@logger]" = @"
 @message nvarchar(max) = NULL, @data nvarchar(max) = NULL,
 @severity nvarchar(8) = N'debug',
@@ -73,7 +90,7 @@ $cleanup = (($procedures.Keys | ForEach-Object {
     "DELETE FROM test.test_vectors WHERE procedure_name = $(Sql-Literal $_);"
     "IF OBJECT_ID(N'test.test_dimension_values', N'U') IS NOT NULL DELETE FROM test.test_dimension_values WHERE procedure_name = $(Sql-Literal $_);"
     "DROP PROC $_;"
-}) -join "`n") + "`nDROP SCHEMA [$schema]; DROP SCHEMA [$otherSchema]; DROP SCHEMA [$bracketSchema]; DROP SCHEMA [$trapSchema]; DROP SCHEMA [$failureSchema];"
+}) -join "`n") + "`nDROP TABLE IF EXISTS [$failureSchema].[DimCustomer]; DROP SCHEMA [$schema]; DROP SCHEMA [$otherSchema]; DROP SCHEMA [$bracketSchema]; DROP SCHEMA [$trapSchema]; DROP SCHEMA [$failureSchema];"
 $catalogRun = Get-Content -Raw (Join-Path $PSScriptRoot '..\samples\catalog\run-compare-resultset-tests.sql')
 $stdevRun = Get-Content -Raw (Join-Path $PSScriptRoot '..\samples\stdev\run-stdev-tests.sql')
 $schemaScript = Get-Content -Raw (Join-Path $PSScriptRoot '..\samples\select-star\run-select-star-tests.sql')
@@ -340,7 +357,159 @@ EXEC test.run @test_names=$vectorTarget, $hookArguments,
         @('body_failure','after_each','after_all') 70000 '%lifecycle body failure%'
     Assert-Lifecycle "EXEC test.run @test_names=N'[$schema].[vector@case]|[$schema].[vector@case]', @after_each_sql=$(Sql-Literal $afterEach), @after_all_sql=$(Sql-Literal $afterAll);" `
         @('v0','after_each','v0','after_each','after_all') 50000 '%Duplicate test result%'
-    Write-Output 'Runner checks passed: selectors, registration/package compatibility and 19 ordered lifecycle scenarios with failure cleanup.'
+    Assert-Lifecycle "EXEC test.run @test_names=N'[$schema].[missing@case]', $hookArguments;" `
+        @('before_all','before_each','after_each','after_all') 50000 '%Test name cannot be NULL%'
+    $loggerDocs = Get-Content -Raw (Join-Path $PSScriptRoot '..\..\docs\runner-recipes.md')
+    $loggerRecipe = Read-RecipeSql $loggerDocs 'Replace the logger'
+    Invoke-CheckSql ($loggerRecipe.Replace('test_output', $failureSchema)) `
+        '(?s)Start exec source=explicit.*Completed exec source=explicit.*Succeded: 4, failed: 0, errors: 0.*Succeded: 1, failed: 0, errors: 0'
+    Write-Output 'PASS: complete custom-logger documentation example.'
+    foreach ($language in @('us_english', 'French')) {
+        foreach ($source in @('static', 'vector', 'dimension')) {
+            foreach ($mode in @('fail', 'conversion')) {
+                $registration = switch ($source) {
+                    'static' { '' }
+                    'vector' { "EXEC test.vector @test_name=@target, @arguments_sql=N'N''$mode''';" }
+                    'dimension' { "EXEC test.dimension @target, N'@mode', N'[`"$mode`"]';" }
+                }
+                $expected = if ($mode -eq 'fail') {
+                    '(?s)Assertion failed: localized assertion.*Succeded: 0, failed: 1, errors: 0'
+                } else {
+                    '(?s)Unexpected exception: .*prefix Unit-test fail: ordinary conversion.*Succeded: 0, failed: 0, errors: 1'
+                }
+                $target = "[$failureSchema].[classification@case]"
+                Invoke-CheckSql @"
+-- Arrange
+CREATE TABLE #test_vectors (
+    procedure_name varchar(2048) COLLATE Latin1_General_100_BIN2_UTF8 NOT NULL,
+    parameters varchar(max) COLLATE Latin1_General_100_BIN2_UTF8 NOT NULL);
+CREATE TABLE #test_dimension_values (
+    procedure_name varchar(2048) COLLATE Latin1_General_100_BIN2_UTF8 NOT NULL,
+    parameter_name varchar(512) COLLATE Latin1_General_100_BIN2_UTF8 NOT NULL,
+    value varchar(max) COLLATE Latin1_General_100_BIN2_UTF8 NOT NULL);
+EXEC test.set_registration_scope N'session';
+DECLARE @target nvarchar(517) = $(Sql-Literal $target), @caught int = 0;
+EXEC(N'ALTER PROC $target @mode nvarchar(16) = N''$mode'' AS
+BEGIN
+    DECLARE @value int;
+    IF @mode = N''fail'' SET @value = test.fail(N''localized assertion'');
+    ELSE SET @value = CONVERT(int, N''prefix Unit-test fail: ordinary conversion'');
+END;');
+$registration
+SET LANGUAGE $language;
+
+-- Act
+BEGIN TRY
+    EXEC test.run @test_names=@target;
+END TRY
+BEGIN CATCH
+    SET @caught = ERROR_NUMBER();
+END CATCH;
+
+-- Assert
+IF @caught <> 70000
+    THROW 51099, 'Localized classification did not fail the run.', 1;
+"@ $expected
+            }
+        }
+    }
+    Write-Output 'PASS: assertion/error classification in two languages across static, vector and dimension calls.'
+
+    $sessionName = "abs@session_$id"
+    $sessionRecipe = (Read-RecipeSql $loggerDocs 'Choose global or session registrations').Replace(
+        'abs@recipe_session', $sessionName)
+    $sessionSnapshot = 'SELECT procedure_name, parameters INTO #recipe_global_vectors FROM test.test_vectors;'
+    $sessionChecks = @"
+IF CONVERT(nvarchar(4000), SESSION_CONTEXT(N'ttest:vectors:scope')) IS DISTINCT FROM N'global'
+    OR OBJECT_ID(N'tempdb..#test_vectors') IS NOT NULL
+    OR OBJECT_ID(N'tempdb..#test_dimension_values') IS NOT NULL
+    OR OBJECT_ID(N'[tests].[$sessionName]') IS NOT NULL
+    THROW 51099, 'Session recipe did not restore scope and remove owned objects.', 1;
+IF EXISTS (
+    SELECT procedure_name, parameters, COUNT_BIG(*) FROM test.test_vectors GROUP BY procedure_name, parameters
+    EXCEPT SELECT procedure_name, parameters, COUNT_BIG(*) FROM #recipe_global_vectors GROUP BY procedure_name, parameters)
+    OR EXISTS (
+    SELECT procedure_name, parameters, COUNT_BIG(*) FROM #recipe_global_vectors GROUP BY procedure_name, parameters
+    EXCEPT SELECT procedure_name, parameters, COUNT_BIG(*) FROM test.test_vectors GROUP BY procedure_name, parameters)
+    THROW 51099, 'Session recipe changed global registrations.', 1;
+"@
+    Invoke-CheckSql ($sessionSnapshot + "`n" + $sessionRecipe + "`n" + $sessionChecks) `
+        'Succeded: 5, failed: 0, errors: 0'
+    $sessionFailure = $sessionRecipe.Replace('SET @actual = ABS(@input);', 'SET @actual = 0;').Replace(
+        '    THROW;', $sessionChecks + "`n    PRINT 'SESSION_FAILURE_CLEANUP_PASS';`n    THROW;")
+    Invoke-CheckSql ($sessionSnapshot + "`n" + $sessionFailure) 'SESSION_FAILURE_CLEANUP_PASS' 70000
+    Write-Output 'PASS: session documentation recipe, five cases and failure cleanup without global changes.'
+
+    $hookSchema = "hook_fixture_$id"
+    $hookName = "fixture@hooks_$id"
+    $hookRecipe = (Read-RecipeSql $loggerDocs 'Own a fixture with setup and cleanup hooks').Replace(
+        'runner_fixture', $hookSchema).Replace('fixture@recipe_hooks', $hookName)
+    Invoke-CheckSql ($hookRecipe + @"
+
+IF SCHEMA_ID(N'$hookSchema') IS NOT NULL OR OBJECT_ID(N'[tests].[$hookName]') IS NOT NULL
+    THROW 51099, 'Hook recipe leaked its owned schema or procedure.', 1;
+"@) 'Succeded: 1, failed: 0, errors: 0'
+    Write-Output 'PASS: fixture documentation recipe including partial setup failure and cleanup.'
+
+    $domainDocs = (Get-Content -Raw (Join-Path $PSScriptRoot '..\..\docs\domain-validation-recipes.md')).Replace(
+        'dbo.DimCustomer', "$failureSchema.DimCustomer").Replace('[tests].', "[$failureSchema].")
+    $domainSetup = Read-RecipeSql $domainDocs 'Prepare the demo table'
+    # The harness already owns and guards these procedure/schema names.
+    $domainSetup = $domainSetup.Substring($domainSetup.IndexOf('CREATE TABLE'))
+    Invoke-CheckSql $domainSetup
+    $uniqueRecipe = Read-RecipeSql $domainDocs 'Recipe 2: unique names'
+    $domainRecipe = Read-RecipeSql $domainDocs 'Try invalid data safely'
+    $emailTarget = "[$failureSchema].[$failureSchema.DimCustomer@email_is_valid]"
+    $uniqueTarget = "[$failureSchema].[$failureSchema.DimCustomer@name_is_unique]"
+    foreach ($mode in @('working', 'email_noop', 'unique_noop', 'email_error')) {
+        Invoke-CheckSql $uniqueRecipe
+        # SQL Server 2022 lacks REGEXP_LIKE; this is a failure-identity control, not regex validation.
+        $emailBody = switch ($mode) {
+            'email_noop' { 'AS RETURN;' }
+            'email_error' { "AS THROW 51098, 'Unexpected email validator error', 1;" }
+            default { @"
+AS BEGIN
+    IF EXISTS (SELECT 1 FROM [$failureSchema].[DimCustomer] WHERE Email = 'not-an-email')
+        THROW 70001, 'Unit-test fail: DimCustomer emails must match the email pattern', 1;
+END;
+"@ }
+        }
+        Invoke-CheckSql ('EXEC(' + (Sql-Literal "ALTER PROCEDURE $emailTarget $emailBody") + ');')
+        if ($mode -eq 'unique_noop') {
+            Invoke-CheckSql ('EXEC(' + (Sql-Literal "ALTER PROCEDURE $uniqueTarget AS RETURN;") + ');')
+        }
+        $expectedError = if ($mode -eq 'working') { 0 } else { 70001 }
+        $errorPattern = switch ($mode) {
+            'email_noop' { '%The email rule must reject%none was caught%' }
+            'unique_noop' { '%The uniqueness rule must reject%none was caught%' }
+            'email_error' { '%Expected error number: 70001%Got error number: 51098%' }
+            default { '%' }
+        }
+        $expectedOutput = if ($mode -eq 'working') {
+            '(?s)Succeded: 0, failed: 2, errors: 0.*Succeded: 2, failed: 0, errors: 0'
+        } else { "DOMAIN_CONTROL_PASS: $mode" }
+        Invoke-CheckSql @"
+DECLARE @caught int = 0, @message nvarchar(max);
+BEGIN TRY
+$domainRecipe
+END TRY
+BEGIN CATCH
+    SELECT @caught = ERROR_NUMBER(), @message = ERROR_MESSAGE();
+END CATCH;
+IF @caught <> $expectedError OR ($expectedError <> 0 AND
+    (@message IS NULL OR @message NOT LIKE $(Sql-Literal $errorPattern)))
+BEGIN
+    DECLARE @failure nvarchar(2048) = CONCAT(N'Invalid-data recipe control $mode; expected error $expectedError, got ', @caught, N': ', @message);
+    THROW 51099, @failure, 1;
+END;
+IF (SELECT COUNT(*) FROM [$failureSchema].[DimCustomer]) <> 3
+    OR EXISTS (SELECT 1 FROM [$failureSchema].[DimCustomer] WHERE CustomerID IN (4,5))
+    THROW 51099, 'Invalid-data recipe did not remove only the bad demo rows.', 1;
+PRINT 'DOMAIN_CONTROL_PASS: $mode';
+"@ $expectedOutput
+    }
+    Write-Output 'PASS: negative-domain Markdown controls reject either no-op rule and unexpected errors; email regex not executed.'
+    Write-Output 'Runner checks passed: selectors, registration/package compatibility and 20 ordered lifecycle scenarios with failure cleanup.'
 }
 finally {
     if ($owned) {

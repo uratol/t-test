@@ -628,7 +628,9 @@ BEGIN
 	DECLARE @actual_number int = ERROR_NUMBER(), @actual_message nvarchar(max) = ERROR_MESSAGE(),
 		@actual_state int = ERROR_STATE(), @failure nvarchar(max);
 
-	IF @actual_number IS NULL OR @actual_message LIKE N'%<<No error>>%'
+	IF @actual_number IS NULL OR (@actual_number = 70001 AND @actual_state = 1
+		AND CONVERT(varbinary(max), @actual_message)
+			= CONVERT(varbinary(max), N'Unit-test fail: <<No error>>'))
 		SET @failure = CONCAT(@message, N'. Expected a caught error; none was caught.');
 	ELSE IF (@expected_number IS NOT NULL AND @actual_number IS DISTINCT FROM @expected_number)
 		OR (@expected_message_pattern IS NOT NULL
@@ -725,6 +727,14 @@ BEGIN
 		SET @created = 1;
 		SET @object_id = OBJECT_ID(@view);
 
+		IF EXISTS (SELECT 1 FROM sys.sql_expression_dependencies
+			WHERE referencing_id = @object_id AND referenced_class = 1
+				AND referenced_schema_name IS NULL)
+		BEGIN
+			SET @message = CONCAT(@message, N': referenced objects must be schema-qualified (for example, dbo.Customer).');
+			EXEC test.assert_not_null @message, NULL;
+		END;
+
 		SELECT @schema_signature = STRING_AGG(CONVERT(nvarchar(max), QUOTENAME(c.name) + N' ' + t.name
 			+ CASE
 				WHEN t.name IN (N'varchar', N'char', N'varbinary', N'binary')
@@ -777,6 +787,7 @@ BEGIN
 	SET @context = CONCAT(@message, N': actual query');
 	EXEC test.get_query_schema @context, @actual_query, @actual_schema OUTPUT;
 	SET @matches = CASE WHEN @actual_schema IS NOT NULL
+		AND DATALENGTH(@expected_schema_signature) = DATALENGTH(@actual_schema)
 		AND CONVERT(varbinary(max), @expected_schema_signature) = CONVERT(varbinary(max), @actual_schema)
 		THEN 1 ELSE 0 END;
 	SET @message = CONCAT(@message, N': schema', CHAR(10),
@@ -1200,6 +1211,7 @@ declare @is_fail int
 , @fail_message_tag nvarchar(max) = 'Unit-test fail:'
 , @fail_message_prefix nvarchar(max) = N'Conversion failed when converting the nvarchar value '''
 , @fail_message_tail nvarchar(max) = ''' to data type int.'
+, @conversion_message nvarchar(max)
 , @start_time datetime
 , @duration_millis int
 
@@ -1617,6 +1629,22 @@ Running ' + @full_proc_name
 				N'@line_no int OUTPUT', @line_no = @error_line output
 
 		set @fail_message_start = charindex(@fail_message_tag, @fail_message)
+
+		if error_number() = 245 and @engine_edition <> 11 and @conversion_message is null
+		begin
+			-- Probe the localized wrapper without depending on sys.messages placeholder syntax.
+			exec sys.sp_executesql N'BEGIN TRY
+				DECLARE @value int = CONVERT(int, N''Unit-test fail:'');
+			END TRY
+			BEGIN CATCH
+				SET @message = ERROR_MESSAGE();
+			END CATCH;',
+				N'@message nvarchar(max) OUTPUT', @message = @conversion_message output;
+			set @fail_message_prefix = left(@conversion_message,
+				charindex(@fail_message_tag, @conversion_message) - 1)
+			set @fail_message_tail = substring(@conversion_message,
+				charindex(@fail_message_tag, @conversion_message) + len(@fail_message_tag), len(@conversion_message))
+		end
 
 		if error_number() = 70001
 			and left(@fail_message, len(@fail_message_tag)) = @fail_message_tag
@@ -3387,7 +3415,7 @@ PRINT N'Check caught error number, LIKE message and state.';
 PRINT N'Expect: NULL/DEFAULT skip filters, but require an error.';
 SET NOCOUNT ON;
 
-DECLARE @legacy_sentinel varbinary(max);
+DECLARE @legacy_sentinel varbinary(max), @conversion_input nvarchar(30), @converted int;
 
 -- Arrange
 --N/A
@@ -3606,6 +3634,55 @@ BEGIN CATCH
 			N'%Unit-test fail: Sentinel is not a caught application error%Expected a caught error; none was caught.%'
 			THROW;
 	END CATCH;
+END CATCH;
+
+-- Arrange
+SET @conversion_input = N'<<No error>>';
+
+-- Act
+BEGIN TRY
+	SET @converted = CONVERT(int, @conversion_input);
+	THROW 51091, 'The conversion input was unexpectedly accepted.', 1;
+END TRY
+BEGIN CATCH
+	-- Assert
+	EXEC test.assert_error N'Sentinel text in a genuine conversion error', 245, N'%<<No error>>%', DEFAULT;
+END CATCH;
+
+-- Arrange
+--N/A
+
+-- Act
+BEGIN TRY
+	THROW 70001, N'Ordinary error containing <<No error>>', 1;
+END TRY
+BEGIN CATCH
+	-- Assert
+	EXEC test.assert_error N'Sentinel fragment is not the sentinel', 70001, N'%<<No error>>%', 1;
+END CATCH;
+
+-- Arrange
+--N/A
+
+-- Act
+BEGIN TRY
+	THROW 51024, N'Unit-test fail: <<No error>>', 1;
+END TRY
+BEGIN CATCH
+	-- Assert
+	EXEC test.assert_error N'Sentinel message with another error number', 51024, DEFAULT, 1;
+END CATCH;
+
+-- Arrange
+--N/A
+
+-- Act
+BEGIN TRY
+	THROW 70001, N'Unit-test fail: <<No error>>', 2;
+END TRY
+BEGIN CATCH
+	-- Assert
+	EXEC test.assert_error N'Sentinel message with another error state', 70001, DEFAULT, 2;
 END CATCH;
 
 -- Arrange

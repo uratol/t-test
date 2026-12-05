@@ -34,7 +34,7 @@ DECLARE @i int = 1, @count int, @name nvarchar(100), @api char(1),
     @wide_expected_created bit = 0, @wide_actual_created bit = 0,
     @wide_expected_view_created bit = 0, @wide_actual_view_created bit = 0,
     @wide_different_view_created bit = 0, @invalid_name nvarchar(776),
-    @width_created bit = 0,
+    @width_created bit = 0, @dbo_binding_created bit = 0,
     @width_name nvarchar(258) = QUOTENAME(NCHAR(65283) + N'_assert_width'),
     @width_qualified nvarchar(300), @fixture_sql nvarchar(max), @preview_marker int,
     @emoji nvarchar(2) = NCHAR(55357) + NCHAR(56832),
@@ -55,6 +55,7 @@ IF OBJECT_ID(N'tempdb..#assert_expected') IS NOT NULL OR OBJECT_ID(N'tempdb..#as
     OR OBJECT_ID(N'tempdb..#assert_edge_encoding') IS NOT NULL OR OBJECT_ID(N'tempdb..#assert_edge_binary') IS NOT NULL
     OR OBJECT_ID(N'tempdb..#assert_edge_offset') IS NOT NULL OR OBJECT_ID(N'tempdb..#assert_edge_long') IS NOT NULL
     OR OBJECT_ID(N'test._assert_table_expected') IS NOT NULL
+    OR OBJECT_ID(N'dbo._assert_table_expected') IS NOT NULL
     OR OBJECT_ID(N'test._assert_table_actual') IS NOT NULL
     OR OBJECT_ID(N'test._assert_table_different') IS NOT NULL
     OR OBJECT_ID(N'test._assert_wide_expected') IS NOT NULL OR OBJECT_ID(N'test._assert_wide_actual') IS NOT NULL
@@ -64,6 +65,8 @@ IF OBJECT_ID(N'tempdb..#assert_expected') IS NOT NULL OR OBJECT_ID(N'tempdb..#as
     THROW 51090, 'Assertion fixture names already exist; nothing was overwritten.', 1;
 
 BEGIN TRY
+CREATE TABLE dbo._assert_table_expected (id int);
+SET @dbo_binding_created = 1;
 SET @fixture_sql = N'CREATE TABLE ' + @width_qualified + N'(id int);';
 EXEC(@fixture_sql);
 SET @width_created = 1;
@@ -183,10 +186,18 @@ INSERT @cases (name, api, expected, actual, error_number, error_pattern) VALUES
     (N'actual schema query error', 'Q', N'SELECT 1 AS id', N'SELECT ttest_missing_column FROM sys.objects', 207, N'%ttest_missing_column%'),
     (N'explicit signature', 'S', N'[id] int, [text] nvarchar(7)', N'SELECT 1 AS id, CAST(NULL AS nvarchar(7)) AS text', 0, NULL),
     (N'explicit signature is exact', 'S', N'[id] int ', N'SELECT 1 AS id', 70001, N'%schema%'),
+    (N'explicit signature rejects trailing NUL', 'S', N'[id] int' + NCHAR(0), N'SELECT 1 AS id', 70001, N'%schema%'),
     (N'NULL signature', 'S', NULL, N'SELECT 1 AS id', 70001, N'%expected schema must not be NULL or empty.%'),
     (N'empty signature', 'S', N'', N'SELECT 1 AS id', 70001, N'%expected schema must not be NULL or empty.%'),
     (N'explicit schema actual NULL', 'S', N'[id] int', NULL, 70001, N'%actual query: query must not be NULL or empty.%'),
     (N'metadata output', 'G', N'[id] int', N'SELECT 1 AS id', 0, NULL),
+    (N'unqualified metadata object', 'G', NULL, N'SELECT * FROM _assert_table_expected', 70001, N'%schema-qualified%'),
+    (N'qualified dbo metadata object', 'G', N'[id] int', N'SELECT * FROM dbo._assert_table_expected', 0, NULL),
+    (N'qualified test metadata object', 'G', N'[id] int, [odd]]name] nvarchar(20)', N'SELECT * FROM test._assert_table_expected', 0, NULL),
+    (N'unqualified CTE base object', 'G', NULL, N'WITH p AS (SELECT * FROM _assert_table_expected) SELECT * FROM p', 70001, N'%schema-qualified%'),
+    (N'qualified CTE base object', 'G', N'[id] int', N'WITH p AS (SELECT * FROM dbo._assert_table_expected) SELECT * FROM p', 0, NULL),
+    (N'unqualified expected schema object', 'Q', N'SELECT * FROM _assert_table_expected', N'SELECT 1 AS id', 70001, N'%expected query%schema-qualified%'),
+    (N'unqualified actual schema object', 'Q', N'SELECT 1 AS id', N'SELECT * FROM _assert_table_expected', 70001, N'%actual query%schema-qualified%'),
     (N'quoted column name', 'G', N'[odd]]name] int', N'SELECT 1 AS [odd]]name]', 0, NULL),
     (N'CTE signature', 'G', N'[id] int', N';WITH p AS (SELECT 1 AS id) SELECT id FROM p;', 0, NULL),
     (N'UNION signature', 'G', N'[id] int', N'SELECT 1 AS id UNION ALL SELECT 2 AS id', 0, NULL),
@@ -412,6 +423,7 @@ DROP TABLE #assert_expected, #assert_actual, #assert_duplicates, #assert_values,
 DROP TABLE #assert_type, #assert_length, #assert_edge_expected, #assert_edge_actual,
     #assert_edge_encoding, #assert_edge_binary, #assert_edge_offset, #assert_edge_long;
 DROP TABLE test._assert_table_expected, test._assert_table_actual, test._assert_table_different;
+DROP TABLE dbo._assert_table_expected;
 DROP VIEW test._assert_wide_expected_view, test._assert_wide_actual_view, test._assert_wide_different_view;
 DROP TABLE test._assert_wide_expected, test._assert_wide_actual;
 SET @fixture_sql = N'DROP TABLE ' + @width_qualified + N';';
@@ -424,6 +436,7 @@ BEGIN CATCH
         #assert_edge_expected, #assert_edge_actual, #assert_edge_encoding,
         #assert_edge_binary, #assert_edge_offset, #assert_edge_long;
     IF @expected_created = 1 DROP TABLE IF EXISTS test._assert_table_expected;
+    IF @dbo_binding_created = 1 DROP TABLE IF EXISTS dbo._assert_table_expected;
     IF @actual_created = 1 DROP TABLE IF EXISTS test._assert_table_actual;
     IF @different_created = 1 DROP TABLE IF EXISTS test._assert_table_different;
     IF @wide_expected_view_created = 1 DROP VIEW IF EXISTS test._assert_wide_expected_view;

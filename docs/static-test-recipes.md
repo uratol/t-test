@@ -33,8 +33,9 @@ Assertions return normally on success and raise error 70001 on mismatch.
 
 These tests do not write application data, so they need no transaction. Do not infer
 that arbitrary tests are automatically isolated: the runner does not wrap each test.
-Schema recipes additionally require `CREATE VIEW` and permission to alter schema
-`test`; their assertions create and drop metadata-probe views.
+Schema recipes additionally require `CREATE VIEW`, permission to alter schema
+`test`, and the [dependency-catalog permissions](api.md#testassert_query_schemas_equal);
+their assertions create and drop metadata-probe views.
 
 ## Recipe 1: an exact integer result with ABS
 
@@ -294,7 +295,9 @@ EXEC test.run @test_names = N'[tests].[cast@recipe_static_schema]';
 
 Expected: one PASS containing two checks.
 
-Queries must be view-compatible with unique named columns. No local variables or
+Queries must be view-compatible with unique named columns and schema-qualified
+object references (`dbo.Customer`, not `Customer`); CTE names remain unqualified.
+No local variables or
 temporary tables; ORDER BY needs TOP or OFFSET. A schema assertion is not a data
 assertion, so combine it with recipe 5 when both contracts matter.
 
