@@ -34,7 +34,7 @@ Assertions return normally on success and raise error 70001 on mismatch.
 These tests do not write application data, so they need no transaction. Do not infer
 that arbitrary tests are automatically isolated: the runner does not wrap each test.
 Schema recipes additionally require `CREATE VIEW`, permission to alter schema
-`test`, and the [dependency-catalog permissions](api.md#testassert_query_schemas_equal);
+`test`, and the [dependency-catalog permissions](api.md#testassert_schema_equals);
 their assertions create and drop metadata-probe views.
 
 ## Recipe 1: an exact integer result with ABS
@@ -261,9 +261,9 @@ case-sensitive column names and base types, including length, precision, and sca
 Neither compares nullability or collation. `test.run` executes the named procedure
 and reports the combined outcome of its two assertions.
 
-- `test.assert_schema_signature` compares one SELECT's schema with an explicit signature,
+- `test.assert_signature` compares one SELECT's schema with an explicit signature,
   here `[id] int, [label] varchar(20)`; use it for a fixed, written column contract.
-- `test.assert_query_schemas_equal` compares the schemas of two SELECTs, using the expected
+- `test.assert_schema_equals` compares the schemas of two SELECTs, using the expected
   query as the reference; their returned row values may differ without failing.
 
 ```sql
@@ -284,9 +284,9 @@ BEGIN
         N'SELECT CAST(7 AS int) AS id, CAST(''seven'' AS varchar(20)) AS label';
 
     -- Assert
-    EXEC test.assert_schema_signature N'CAST projection must match the declared contract',
+    EXEC test.assert_signature N'CAST projection must match the declared contract',
         @expected_schema_signature, @actual_query;
-    EXEC test.assert_query_schemas_equal N'CAST projection must match the reference schema',
+    EXEC test.assert_schema_equals N'CAST projection must match the reference schema',
         @expected_query, @actual_query;
 END;
 GO
@@ -315,7 +315,7 @@ for the framework regression suite.
 | `assert_float_equals` | 3 |
 | `assert_error` and the `fail` helper | 4 |
 | `assert_resultset_equals` | 5 |
-| `assert_schema_signature`, `assert_query_schemas_equal` | 6 |
+| `assert_signature`, `assert_schema_equals` | 6 |
 | `assert_not_equals` | [Scalar examples](assertion-recipes.md#values-patterns-and-float) |
 | `assert_like` and SQL `NOT LIKE` | [LIKE](assertion-recipes.md#values-patterns-and-float), [NOT LIKE](assertion-recipes.md#when-no-dedicated-assertion-exists) |
 | `assert_object_exists` | [Table fixtures](assertion-recipes.md#objects-empty-tables-and-table-data) |

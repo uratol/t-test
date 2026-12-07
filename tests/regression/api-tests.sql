@@ -35,9 +35,10 @@ INSERT @parameters VALUES
     (N'run', 13, N'@registration_scope', N'nvarchar', -1, 0),
     (N'vector', 2, N'@arguments_sql', N'nvarchar', -1, 0),
     (N'dimension', 3, N'@values_json', N'nvarchar', -1, 0),
-    (N'assert_schema_signature', 2, N'@expected_schema_signature', N'nvarchar', -1, 0),
-    (N'assert_query_schemas_equal', 2, N'@expected_query', N'nvarchar', -1, 0),
-    (N'assert_query_schemas_equal', 3, N'@actual_query', N'nvarchar', -1, 0),
+    (N'assert_signature', 2, N'@expected_schema_signature', N'nvarchar', -1, 0),
+    (N'assert_signature', 3, N'@actual_query', N'nvarchar', -1, 0),
+    (N'assert_schema_equals', 2, N'@expected_query', N'nvarchar', -1, 0),
+    (N'assert_schema_equals', 3, N'@actual_query', N'nvarchar', -1, 0),
     (N'get_query_schema', 3, N'@schema_signature', N'nvarchar', -1, 1),
     (N'format_message', 1, N'@message', N'nvarchar', -1, 0),
     (N'set_registration_scope', 1, N'@scope', N'nvarchar', -1, 0),
@@ -80,9 +81,10 @@ IF @signature IS NOT NULL
 IF OBJECT_ID(N'test.set_scope') IS NOT NULL OR OBJECT_ID(N'test.reset') IS NOT NULL
     OR OBJECT_ID(N'test.is_float_equals') IS NOT NULL
     OR OBJECT_ID(N'test.assert_schema') IS NOT NULL
-    OR OBJECT_ID(N'test.assert_schema_equals') IS NOT NULL
-    OR OBJECT_ID(N'[tests].[test.assert_schema_equals]') IS NOT NULL
-    OR OBJECT_ID(N'[tests].[test.assert_query_schemas_equal]', N'P') IS NULL
+    OR OBJECT_ID(N'test.assert_query_schemas_equal') IS NOT NULL
+    OR OBJECT_ID(N'test.assert_schema_signature') IS NOT NULL
+    OR OBJECT_ID(N'[tests].[test.assert_query_schemas_equal]') IS NOT NULL
+    OR OBJECT_ID(N'[tests].[test.assert_schema_equals]', N'P') IS NULL
     THROW 51091, 'Retired API names remain installed.', 1;
 IF (SELECT COUNT(*) FROM sys.procedures WHERE schema_id = SCHEMA_ID(N'test')) <> 25
     OR (SELECT COUNT(*) FROM sys.objects WHERE schema_id = SCHEMA_ID(N'test') AND type = 'FN') <> 9
@@ -116,9 +118,9 @@ SET @signature = NULL;
 -- Act
 EXEC test.get_query_schema @message = N'Named OUTPUT', @query = N'SELECT 1 AS id',
     @schema_signature = @signature OUTPUT;
-EXEC test.assert_schema_signature @message = N'Named signature',
+EXEC test.assert_signature @message = N'Named signature',
     @expected_schema_signature = N'[id] int', @actual_query = N'SELECT 99 AS id';
-EXEC test.assert_query_schemas_equal @message = N'Named reference query',
+EXEC test.assert_schema_equals @message = N'Named reference query',
     @expected_query = N'SELECT 1 AS id', @actual_query = N'SELECT 99 AS id';
 SET @formatted = test.format_message(N'Value %1', 42, DEFAULT, DEFAULT, DEFAULT);
 

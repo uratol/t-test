@@ -3,6 +3,19 @@
 This describes the JSON, error-helper and runner changes in `install.sql`.
 It separates compatibility changes from bug fixes.
 
+## Schema assertion naming
+
+- `test.assert_query_schemas_equal` is now `test.assert_schema_equals`: compare
+  the output column names, order and types of two queries.
+- `test.assert_schema_signature` is now `test.assert_signature`: check a query
+  against an explicit `@expected_schema_signature`.
+- `test.assert_resultset_equals` keeps its name and serialized-data comparison.
+  It does not replace a schema assertion and remains SQL Server-only.
+- Parameters and comparison behavior are unchanged. Update custom callers;
+  installation refreshes shipped callers and migrates saved basic schema-test
+  registrations before retiring the old names. Repeated uninstall removes both
+  current and legacy API names.
+
 ## Failure-helper naming
 
 - The scalar `test.fail(@message)` function is now `test._fail(@message)`, an

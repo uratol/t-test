@@ -56,8 +56,8 @@ BEGIN TRY
 	DROP PROCEDURE IF EXISTS [tests].[test.assert_equals];
 	DROP PROCEDURE IF EXISTS [tests].[test.assert_float_equals];
 	DROP PROCEDURE IF EXISTS [tests].[test.assert_resultset_equals];
-	DROP PROCEDURE IF EXISTS [tests].[test.assert_query_schemas_equal];
 	DROP PROCEDURE IF EXISTS [tests].[test.assert_schema_equals];
+	DROP PROCEDURE IF EXISTS [tests].[test.assert_query_schemas_equal];
 	DROP PROCEDURE IF EXISTS [tests].[test.assert_query_equals];
 	DROP PROCEDURE IF EXISTS [tests].[test.assert_error];
 	DROP PROCEDURE IF EXISTS [tests].[test.assert_not_null];
@@ -149,9 +149,10 @@ BEGIN TRY
 	DROP PROCEDURE IF EXISTS [test].[set_registration_scope];
 	DROP PROCEDURE IF EXISTS [test].[set_scope];
 	DROP PROCEDURE IF EXISTS [test].[assert_resultset_equals];
-	DROP PROCEDURE IF EXISTS [test].[assert_query_schemas_equal];
-	DROP PROCEDURE IF EXISTS [test].[assert_schema_signature];
 	DROP PROCEDURE IF EXISTS [test].[assert_schema_equals];
+	DROP PROCEDURE IF EXISTS [test].[assert_signature];
+	DROP PROCEDURE IF EXISTS [test].[assert_schema_signature];
+	DROP PROCEDURE IF EXISTS [test].[assert_query_schemas_equal];
 	DROP PROCEDURE IF EXISTS [test].[assert_schema];
 	DROP PROCEDURE IF EXISTS [test].[get_query_schema];
 	DROP PROCEDURE IF EXISTS [test].[assert_not_equals];

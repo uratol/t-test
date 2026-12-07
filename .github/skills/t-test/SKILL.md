@@ -54,8 +54,8 @@ See [all assertion examples](../../../docs/assertion-recipes.md).
 | Tables/views have matching columns and unordered duplicate-aware rows | `test.assert_equals_table` |
 | FLOAT comparison with an explicit absolute tolerance | `test.assert_float_equals` |
 | SQL NULL or non-NULL | `test.assert_null` / `test.assert_not_null` |
-| Two queries have matching column names, order and types | `test.assert_query_schemas_equal` |
-| A query matches an independently specified schema signature | `test.assert_schema_signature` |
+| Two queries have matching column names, order and types | `test.assert_schema_equals` |
+| A query matches an independently specified schema signature | `test.assert_signature` |
 | Two SELECTs return matching data | `test.assert_resultset_equals` |
 | Expected exception | `test.assert_error` inside CATCH; use the recipe's missing-error sentinel |
 

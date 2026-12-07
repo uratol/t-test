@@ -5,6 +5,8 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $installer = Get-Content -Raw (Join-Path $PSScriptRoot '..\samples\select-star\install-select-star-tests.sql')
+$frameworkInstaller = Get-Content -Raw (Join-Path $PSScriptRoot '..\..\install.sql')
+$legacyInstaller = $installer.Replace('test.assert_schema_equals', 'test.assert_query_schemas_equal')
 $runner = Get-Content -Raw (Join-Path $PSScriptRoot '..\samples\select-star\run-select-star-tests.sql')
 # Execute registration setup without Fabric-only test queries on SQL Server.
 $vectorSetup = $runner.Replace("EXEC test.run @test_schemas = N'select_star';", '')
@@ -37,6 +39,37 @@ INSERT test.test_vectors VALUES ('[select_star].[$probe]', '/* owned probe */');
 COMMIT;
 "@
     $owned = $true
+    $null = Invoke-PackageSql @"
+SELECT procedure_name, parameters INTO #before_api_upgrade FROM test.test_vectors;
+GO
+$legacyInstaller
+GO
+ALTER PROCEDURE select_star.[$probe] AS
+    EXEC test.assert_query_schemas_equal N'Custom caller', N'SELECT 1 AS id', N'SELECT 1 AS id';
+GO
+SELECT definition INTO #custom_definition FROM sys.sql_modules
+WHERE object_id = OBJECT_ID(N'select_star.[$probe]');
+GO
+$frameworkInstaller
+GO
+IF EXISTS (SELECT 1 FROM sys.sql_modules m JOIN sys.procedures p ON p.object_id = m.object_id
+    WHERE p.schema_id = SCHEMA_ID(N'select_star') AND p.name <> N'$probe'
+        AND CHARINDEX(N'test.assert_query_schemas_equal', m.definition COLLATE Latin1_General_100_BIN2) > 0)
+    THROW 51091, 'Framework upgrade left a shipped SELECT-star caller on the retired API.', 1;
+IF NOT EXISTS (SELECT 1 FROM #custom_definition saved
+    WHERE CONVERT(varbinary(max), saved.definition) =
+        CONVERT(varbinary(max), OBJECT_DEFINITION(OBJECT_ID(N'select_star.[$probe]'))))
+    THROW 51091, 'Framework upgrade rewrote a custom SELECT-star procedure.', 1;
+IF EXISTS (
+    SELECT procedure_name, parameters, COUNT_BIG(*) FROM #before_api_upgrade GROUP BY procedure_name, parameters
+    EXCEPT SELECT procedure_name, parameters, COUNT_BIG(*) FROM test.test_vectors GROUP BY procedure_name, parameters)
+    OR EXISTS (
+    SELECT procedure_name, parameters, COUNT_BIG(*) FROM test.test_vectors GROUP BY procedure_name, parameters
+    EXCEPT SELECT procedure_name, parameters, COUNT_BIG(*) FROM #before_api_upgrade GROUP BY procedure_name, parameters)
+    THROW 51091, 'Framework upgrade changed SELECT-star registrations.', 1;
+EXEC select_star.test N'Upgraded schema caller', N's.object_id', N's.object_id';
+EXEC select_star.test_data N'Upgraded data caller', N'1 AS id', N'1 AS id';
+"@
     $null = Invoke-PackageSql @"
 SELECT procedure_name, parameters INTO #before_install FROM test.test_vectors;
 GO

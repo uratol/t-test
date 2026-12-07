@@ -297,7 +297,7 @@ END CATCH;
 "@
         foreach ($target in @(
             'test.assert_resultset_equals', 'test.get_query_schema',
-            'test.assert_schema_signature', 'test.assert_query_schemas_equal', 'test.log',
+            'test.assert_signature', 'test.assert_schema_equals', 'test.log',
             'test.assert_not_equals', 'test.assert_like', 'test.assert_object_exists',
             'test.assert_object_does_not_exist', 'test.assert_empty_table', 'test.assert_equals_table',
             'test.get_table_info', 'test.is_equals', 'test.clear_registrations',

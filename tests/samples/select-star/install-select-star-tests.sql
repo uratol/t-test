@@ -24,7 +24,7 @@ BEGIN
     SET @actual_query = CONCAT(N'SELECT ', @star_expression, N' FROM sys.objects s;');
 
     -- Assert
-    EXEC test.assert_query_schemas_equal @case_name, @expected_query, @actual_query;
+    EXEC test.assert_schema_equals @case_name, @expected_query, @actual_query;
 END;
 GO
 
@@ -56,7 +56,7 @@ BEGIN
     SET @actual_owned = 1;
 
     -- Assert
-    EXEC test.assert_query_schemas_equal @case_name, @expected_query, @actual_query;
+    EXEC test.assert_schema_equals @case_name, @expected_query, @actual_query;
     EXEC test.assert_equals_table @case_name, @expected_view, @actual_view;
     END TRY
     BEGIN CATCH
@@ -101,7 +101,7 @@ BEGIN
 		LEFT JOIN sys.objects p ON p.object_id = s.parent_object_id;';
 
 	-- Assert
-	EXEC test.assert_query_schemas_equal N'Qualified star in a join does not absorb other inputs',
+	EXEC test.assert_schema_equals N'Qualified star in a join does not absorb other inputs',
 		@expected_query, @actual_query;
 END;
 GO
@@ -122,7 +122,7 @@ BEGIN
 		FROM sys.objects o JOIN sys.schemas s ON s.schema_id = o.schema_id;';
 
 	-- Assert
-	EXEC test.assert_query_schemas_equal N'Each star has independent modifiers and expansion position',
+	EXEC test.assert_schema_equals N'Each star has independent modifiers and expansion position',
 		@expected_query, @actual_query;
 END;
 GO
@@ -142,7 +142,7 @@ BEGIN
 		FROM sys.objects) q;';
 
 	-- Assert
-	EXEC test.assert_query_schemas_equal N'Inner derived modifiers determine the outer star schema',
+	EXEC test.assert_schema_equals N'Inner derived modifiers determine the outer star schema',
 		@expected_query, @actual_query;
 END;
 GO
@@ -163,7 +163,7 @@ BEGIN
 		FROM (SELECT object_id, name, schema_id FROM sys.objects) q;';
 
 	-- Assert
-	EXEC test.assert_query_schemas_equal N'Outer derived modifiers apply to the derived projection',
+	EXEC test.assert_schema_equals N'Outer derived modifiers apply to the derived projection',
 		@expected_query, @actual_query;
 END;
 GO
@@ -184,7 +184,7 @@ BEGIN
 		FROM (SELECT object_id, name, schema_id FROM sys.objects) p) q;';
 
 	-- Assert
-	EXEC test.assert_query_schemas_equal N'Nested derived stars propagate earlier replacement types',
+	EXEC test.assert_schema_equals N'Nested derived stars propagate earlier replacement types',
 		@expected_query, @actual_query;
 END;
 GO
@@ -204,7 +204,7 @@ BEGIN
 		FROM sys.objects) SELECT p.* FROM p;';
 
 	-- Assert
-	EXEC test.assert_query_schemas_equal N'CTE exposes the schema produced by its inner modifiers',
+	EXEC test.assert_schema_equals N'CTE exposes the schema produced by its inner modifiers',
 		@expected_query, @actual_query;
 END;
 GO
@@ -224,7 +224,7 @@ BEGIN
 		SELECT * NOT LIKE ''%[_]id'' NOT LIKE ''is[_]%'' FROM p;';
 
 	-- Assert
-	EXEC test.assert_query_schemas_equal N'Outer filters can select from a CTE star expansion',
+	EXEC test.assert_schema_equals N'Outer filters can select from a CTE star expansion',
 		@expected_query, @actual_query;
 END;
 GO
@@ -246,7 +246,7 @@ BEGIN
 		SELECT r.* FROM r;';
 
 	-- Assert
-	EXEC test.assert_query_schemas_equal N'CTE stages preserve replacement types and renamed columns',
+	EXEC test.assert_schema_equals N'CTE stages preserve replacement types and renamed columns',
 		@expected_query, @actual_query;
 END;
 GO
@@ -269,7 +269,7 @@ BEGIN
 		UNION ALL SELECT * LIKE ''%[_]id'' FROM sys.objects WHERE object_id = 2) u;';
 
 	-- Assert
-	EXEC test.assert_query_schemas_equal N'UNION ALL binds compatible independently expanded stars',
+	EXEC test.assert_schema_equals N'UNION ALL binds compatible independently expanded stars',
 		@expected_query, @actual_query;
 END;
 GO
@@ -289,7 +289,7 @@ BEGIN
 		FROM sys.objects WHERE object_id > 1 ORDER BY object_id DESC;';
 
 	-- Assert
-	EXEC test.assert_query_schemas_equal N'TOP, WHERE and ORDER BY preserve the modified projection',
+	EXEC test.assert_schema_equals N'TOP, WHERE and ORDER BY preserve the modified projection',
 		@expected_query, @actual_query;
 END;
 GO
@@ -309,7 +309,7 @@ BEGIN
 		is_schema_published) RENAME (name AS object_name) FROM sys.objects WHERE 1 = 0;';
 
 	-- Assert
-	EXEC test.assert_query_schemas_equal N'Empty inputs still expose renamed columns and their order',
+	EXEC test.assert_schema_equals N'Empty inputs still expose renamed columns and their order',
 		@expected_query, @actual_query;
 END;
 GO
@@ -332,7 +332,7 @@ BEGIN
 		FROM sys.objects) q GROUP BY parent_object_id;';
 
 	-- Assert
-	EXEC test.assert_query_schemas_equal N'Aggregate return type follows the replaced input type',
+	EXEC test.assert_schema_equals N'Aggregate return type follows the replaced input type',
 		@expected_query, @actual_query;
 END;
 GO
@@ -355,7 +355,7 @@ BEGIN
 		FROM sys.objects) s PIVOT (SUM(schema_id) FOR type IN ([U], [V])) p;';
 
 	-- Assert
-	EXEC test.assert_query_schemas_equal N'PIVOT input excludes every unintended grouping column',
+	EXEC test.assert_schema_equals N'PIVOT input excludes every unintended grouping column',
 		@expected_query, @actual_query;
 END;
 GO
@@ -379,7 +379,7 @@ BEGIN
 		PIVOT (SUM(schema_id) FOR type IN ([U], [V])) p;';
 
 	-- Assert
-	EXEC test.assert_query_schemas_equal N'PIVOT output supports filtering, renaming and replacement',
+	EXEC test.assert_schema_equals N'PIVOT output supports filtering, renaming and replacement',
 		@expected_query, @actual_query;
 END;
 GO
@@ -401,7 +401,7 @@ BEGIN
 		UNPIVOT (value FOR metric IN (principal_id, schema_id)) u;';
 
 	-- Assert
-	EXEC test.assert_query_schemas_equal N'UNPIVOT input consumes only the selected ID columns',
+	EXEC test.assert_schema_equals N'UNPIVOT input consumes only the selected ID columns',
 		@expected_query, @actual_query;
 END;
 GO
@@ -423,7 +423,7 @@ BEGIN
 		UNPIVOT (value FOR metric IN (principal_id, schema_id)) u;';
 
 	-- Assert
-	EXEC test.assert_query_schemas_equal N'UNPIVOT output retains value and metric types when renamed',
+	EXEC test.assert_schema_equals N'UNPIVOT output retains value and metric types when renamed',
 		@expected_query, @actual_query;
 END;
 GO

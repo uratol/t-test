@@ -52,9 +52,9 @@ installer replaces the old assertion functions and refreshes shipped tests.
     Check a caught error's number, message pattern and state.
   - [test.assert_resultset_equals](#testassert_resultset_equals):
     Execute and compare two ordered SELECT results.
-  - [test.assert_query_schemas_equal](#testassert_query_schemas_equal):
+  - [test.assert_schema_equals](#testassert_schema_equals):
     Compare two queries' column names, order and types.
-  - [test.assert_schema_signature](#testassert_schema_signature):
+  - [test.assert_signature](#testassert_signature):
     Compare a query with an explicit column/type signature.
 - [Comparison predicates](#comparison-predicates)
   - [test.is_equal](#testis_equal): Return whether two values compare equal.
@@ -109,8 +109,8 @@ installer replaces the old assertion functions and refreshes shipped tests.
 | [test.assert_not_null](#testassert_not_null) | Procedure | Require a non-NULL value. |
 | [test.assert_error](#testassert_error) | Procedure | Check caught error number, message pattern and state. |
 | [test.assert_resultset_equals](#testassert_resultset_equals) | Procedure | Execute and compare two SELECT results. |
-| [test.assert_query_schemas_equal](#testassert_query_schemas_equal) | Procedure | Two queries: compare their output column names, order and types. |
-| [test.assert_schema_signature](#testassert_schema_signature) | Procedure | Signature + query: compare an explicit signature with the query's output schema. |
+| [test.assert_schema_equals](#testassert_schema_equals) | Procedure | Two queries: compare their output column names, order and types. |
+| [test.assert_signature](#testassert_signature) | Procedure | Signature + query: compare an explicit signature with the query's output schema. |
 
 **[Comparison predicates](#comparison-predicates)**
 
@@ -449,7 +449,10 @@ EXEC test.assert_resultset_equals
         SELECT object_id, name FROM sys.tables ORDER BY object_id';
 ```
 
-### test.assert_query_schemas_equal
+### test.assert_schema_equals
+
+Renamed from `test.assert_query_schemas_equal`; argument names and behavior are
+unchanged. Here, schema means the output columns, not a database schema such as `dbo`.
 
 Compares column order, case-sensitive names and base SQL types, including lengths,
 precision and scale. Returned values, row counts, nullability and collations are
@@ -475,22 +478,25 @@ Cleanup failures do not replace the primary error. If an unrelated error leaves
 a caller transaction uncommittable, roll it back to remove transactional probe DDL.
 
 ```sql
-EXEC test.assert_query_schemas_equal
+EXEC test.assert_schema_equals
     @message = N'Projection schema',
     @expected_query = N'SELECT CAST(1 AS int) AS id, CAST(NULL AS varchar(20)) AS name',
     @actual_query = N'SELECT CAST(99 AS int) AS id, CAST(''alpha'' AS varchar(20)) AS name';
 ```
 
-### test.assert_schema_signature
+### test.assert_signature
 
-Uses the same metadata reader and restrictions as `assert_query_schemas_equal`, but
+Renamed from `test.assert_schema_signature`; the expected signature is still
+passed as `@expected_schema_signature`.
+
+Uses the same metadata reader and restrictions as `assert_schema_equals`, but
 accepts a canonical schema signature instead of an expected query. Format it as
 `[column] type, [column] type`, using base SQL type names and no spaces inside
 length/precision/scale parentheses. Column names and the signature are compared
 exactly; `sysname` and alias types are described by their underlying SQL types.
 
 ```sql
-EXEC test.assert_schema_signature
+EXEC test.assert_signature
     @message = N'Expected projection',
     @expected_schema_signature = N'[id] int, [name] varchar(20), [amount] decimal(18,2)',
     @actual_query = N'SELECT CAST(1 AS int) AS id, CAST(NULL AS varchar(20)) AS name,
@@ -628,7 +634,7 @@ Formatting, explicit failures, error helpers, execution, logging and discovery.
 
 Returns a textual result-schema signature through `@schema_signature OUTPUT`; this is
 not a database schema name. It uses the same metadata-only probing and permissions as
-[`test.assert_query_schemas_equal`](#testassert_query_schemas_equal), without comparing results.
+[`test.assert_schema_equals`](#testassert_schema_equals), without comparing results.
 
 ```sql
 DECLARE @signature nvarchar(max);

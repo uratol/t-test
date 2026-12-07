@@ -686,7 +686,7 @@ BEGIN
 	SET NOCOUNT ON;
 	IF CAST(SERVERPROPERTY(''''EngineEdition'''') AS int) = 11
 	BEGIN
-		EXEC test.throw @message = N''''assert_resultset_equals uses SQL Server scalar FOR JSON capture. On Fabric Warehouse compare persistent tables/views with assert_equals_table and, when needed, assert_query_schemas_equal.'''' ;
+		EXEC test.throw @message = N''''assert_resultset_equals uses SQL Server scalar FOR JSON capture. On Fabric Warehouse compare persistent tables/views with assert_equals_table and, when needed, assert_schema_equals.'''' ;
 		RETURN;
 	END;
 
@@ -951,7 +951,7 @@ BEGIN
 	END CATCH;
 END;'';
 
-EXEC sys.sp_executesql N''CREATE OR ALTER PROC [test].[assert_schema_signature]
+EXEC sys.sp_executesql N''CREATE OR ALTER PROC [test].[assert_signature]
 	@message nvarchar(max),
 	@expected_schema_signature nvarchar(max),
 	@actual_query nvarchar(max)
@@ -987,7 +987,7 @@ BEGIN
 	EXEC test.assert_equals @message, 1, @matches;
 END;'';
 
-EXEC sys.sp_executesql N''CREATE OR ALTER PROC [test].[assert_query_schemas_equal]
+EXEC sys.sp_executesql N''CREATE OR ALTER PROC [test].[assert_schema_equals]
 	@message nvarchar(max),
 	@expected_query nvarchar(max),
 	@actual_query nvarchar(max)
@@ -997,7 +997,7 @@ BEGIN
 	DECLARE @expected_schema_signature nvarchar(max), @context nvarchar(max);
 	SET @context = CONCAT(@message, N'''': expected query'''');
 	EXEC test.get_query_schema @context, @expected_query, @expected_schema_signature OUTPUT;
-	EXEC test.assert_schema_signature @message, @expected_schema_signature, @actual_query;
+	EXEC test.assert_signature @message, @expected_schema_signature, @actual_query;
 END;'';
 
 EXEC sys.sp_executesql N''CREATE OR ALTER proc [test].[log]
@@ -3451,7 +3451,7 @@ BEGIN CATCH
 		N''''%Unit-test fail: Tiny unequal values%expected:%but was :%absolute tolerance:%'''', DEFAULT;
 END CATCH;'';
 
-EXEC sys.sp_executesql N''CREATE OR ALTER PROC [tests].[test.assert_query_schemas_equal]
+EXEC sys.sp_executesql N''CREATE OR ALTER PROC [tests].[test.assert_schema_equals]
 AS
 PRINT N''''Compare query schemas, not their returned data.'''';
 PRINT N''''Expect: names, order and SQL types must match.'''';
@@ -3466,7 +3466,7 @@ SET @expected_query = N''''SELECT CAST(1 AS int) AS id, CAST(NULL AS varchar(20)
 SET @actual_query = N''''SELECT CAST(99 AS int) AS id, CAST(''''''''alpha'''''''' AS varchar(20)) AS name;'''';
 
 -- Assert
-EXEC test.assert_query_schemas_equal N''''Empty and populated results may have the same schema'''',
+EXEC test.assert_schema_equals N''''Empty and populated results may have the same schema'''',
 	@expected_query, @actual_query;
 
 -- Arrange
@@ -3477,7 +3477,7 @@ SET @actual_query = N'''';WITH p AS (SELECT CAST(1 AS int) AS id, CAST(10.50 AS 
 	SELECT p.* FROM p;'''';
 
 -- Assert
-EXEC test.assert_schema_signature N''''CTE projection matches its explicit schema'''', @expected_schema_signature, @actual_query;
+EXEC test.assert_signature N''''CTE projection matches its explicit schema'''', @expected_schema_signature, @actual_query;
 
 -- Arrange
 SET @expected_query = N''''SELECT CAST(1 AS int) AS id, CAST(NULL AS varchar(20)) AS name;'''';
@@ -3487,7 +3487,7 @@ SET @actual_query = N''''SELECT CAST(NULL AS varchar(20)) AS name, CAST(1 AS int
 
 -- Assert
 BEGIN TRY
-	EXEC test.assert_query_schemas_equal N''''Column order must differ'''', @expected_query, @actual_query;
+	EXEC test.assert_schema_equals N''''Column order must differ'''', @expected_query, @actual_query;
 	EXEC test.fail;
 END TRY
 BEGIN CATCH
@@ -3502,7 +3502,7 @@ SET @actual_query = N''''SELECT CAST(1 AS bigint) AS id;'''';
 
 -- Assert
 BEGIN TRY
-	EXEC test.assert_schema_signature N''''Column type must differ'''', @expected_schema_signature, @actual_query;
+	EXEC test.assert_signature N''''Column type must differ'''', @expected_schema_signature, @actual_query;
 	EXEC test.fail;
 END TRY
 BEGIN CATCH
@@ -3517,7 +3517,7 @@ SET @actual_query = N''''SELECT CAST(1 AS int) AS id;'''';
 
 -- Assert
 BEGIN TRY
-	EXEC test.assert_schema_signature N''''Column name case must differ'''', @expected_schema_signature, @actual_query;
+	EXEC test.assert_signature N''''Column name case must differ'''', @expected_schema_signature, @actual_query;
 	EXEC test.fail;
 END TRY
 BEGIN CATCH
@@ -4451,10 +4451,10 @@ BEGIN
 		@schema nvarchar(128), @sql nvarchar(max), @rename_no int = 1;
 	WHILE @rename_no <= 4
 	BEGIN
-		SELECT @legacy = CASE @rename_no WHEN 1 THEN N''''test.assert_schema_equals''''
+		SELECT @legacy = CASE @rename_no WHEN 1 THEN N''''test.assert_query_schemas_equal''''
 			WHEN 2 THEN N''''test.set_scope@fc_context'''' WHEN 3 THEN N''''test.fail@fc_failure''''
 			ELSE N''''test.fail_no_error@fc_no_error'''' END,
-			@replacement_id = CASE @rename_no WHEN 1 THEN OBJECT_ID(N''''[tests].[test.assert_query_schemas_equal]'''', N''''P'''')
+			@replacement_id = CASE @rename_no WHEN 1 THEN OBJECT_ID(N''''[tests].[test.assert_schema_equals]'''', N''''P'''')
 				WHEN 3 THEN OBJECT_ID(N''''[tests].[test._fail@fc_failure]'''', N''''P'''')
 				WHEN 4 THEN OBJECT_ID(N''''[tests].[test.fail@fc_no_error]'''', N''''P'''')
 				ELSE OBJECT_ID(N''''[tests].[test.set_registration_scope@fc_context]'''', N''''P'''') END;
@@ -4485,9 +4485,34 @@ BEGIN
 	DROP PROCEDURE IF EXISTS [test].[set_scope];
 	DROP PROCEDURE IF EXISTS [test].[reset];
 	DROP PROCEDURE IF EXISTS [test].[assert_schema];
-	DROP PROCEDURE IF EXISTS [test].[assert_schema_equals];
+	DROP PROCEDURE IF EXISTS [test].[assert_query_schemas_equal];
+	DROP PROCEDURE IF EXISTS [test].[assert_schema_signature];
 	IF OBJECT_ID(N''''[test].[is_float_equals]'''', N''''FN'''') IS NOT NULL
 		DROP FUNCTION [test].[is_float_equals];
+END;'';
+
+EXEC sys.sp_executesql N''-- Refresh only installed SELECT-star package callers; leave custom procedures alone.
+DECLARE @last_id int = 0, @object_id int, @definition nvarchar(max);
+WHILE 1 = 1
+BEGIN
+	SET @object_id = NULL;
+	SELECT TOP (1) @object_id = p.object_id, @definition = m.definition
+	FROM sys.procedures p JOIN sys.sql_modules m ON m.object_id = p.object_id
+	WHERE p.schema_id = SCHEMA_ID(N''''select_star'''') AND p.object_id > @last_id
+		AND p.name IN (N''''test'''', N''''test_data'''', N''''test_join'''', N''''test_two_stars'''',
+			N''''test_derived_inner'''', N''''test_derived_outer'''', N''''test_nested_derived'''',
+			N''''test_cte_inner'''', N''''test_cte_outer'''', N''''test_cte_chain'''', N''''test_union_all'''',
+			N''''test_top_where'''', N''''test_empty'''', N''''test_aggregate'''', N''''test_pivot_input'''',
+			N''''test_pivot_output'''', N''''test_unpivot_input'''', N''''test_unpivot_output'''')
+		AND CHARINDEX(N''''test.assert_query_schemas_equal'''', m.definition COLLATE Latin1_General_100_BIN2) > 0
+	ORDER BY p.object_id;
+	IF @object_id IS NULL BREAK;
+	SET @last_id = @object_id;
+	SET @definition = STUFF(@definition, 1,
+		CHARINDEX(N''''PROCEDURE'''', @definition COLLATE Latin1_General_100_CI_AS) - 1, N''''ALTER '''');
+	SET @definition = REPLACE(@definition COLLATE Latin1_General_100_BIN2,
+		N''''test.assert_query_schemas_equal'''', N''''test.assert_schema_equals'''');
+	EXEC sys.sp_executesql @definition;
 END;'';
 
 EXEC sys.sp_executesql N''IF OBJECT_ID(N''''[tests].[test.test@fc_catalog]'''', N''''P'''') IS NOT NULL
@@ -4964,8 +4989,8 @@ FROM (VALUES
 	, (N''''[test].[clear_all_registrations]'''',''''P'''')
 	, (N''''[test].[assert_resultset_equals]'''',''''P'''')
 	, (N''''[test].[get_query_schema]'''',''''P'''')
-	, (N''''[test].[assert_schema_signature]'''',''''P'''')
-	, (N''''[test].[assert_query_schemas_equal]'''',''''P'''')
+	, (N''''[test].[assert_signature]'''',''''P'''')
+	, (N''''[test].[assert_schema_equals]'''',''''P'''')
 	, (N''''[tests].[test.format_message]'''',''''P'''')
 	, (N''''[tests].[test.test]'''',''''P'''')
 	, (N''''[tests].[test.test@name_convention]'''',''''P'''')
@@ -4973,7 +4998,7 @@ FROM (VALUES
 	, (N''''[tests].[test.assert_equals]'''',''''P'''')
 	, (N''''[tests].[test.assert_float_equals]'''',''''P'''')
 	, (N''''[tests].[test.assert_resultset_equals]'''',''''P'''')
-	, (N''''[tests].[test.assert_query_schemas_equal]'''',''''P'''')
+	, (N''''[tests].[test.assert_schema_equals]'''',''''P'''')
 	, (N''''[tests].[test.assert_error]'''',''''P'''')
 	, (N''''[tests].[test.assert_not_null]'''',''''P'''')
 	, (N''''[tests].[test.assert_null]'''',''''P'''')
@@ -5000,7 +5025,7 @@ DECLARE @basic_test_names nvarchar(max) =
 	+ N''[tests].[test.assert_equals]|[tests].[test.assert_not_null]|[tests].[test.assert_null]|''
 	+ N''[tests].[test.is_equal]|[tests].[sys.objects@tables]|[tests].[stdev@basic]|''
 	+ N''[tests].[data_types@basic]|[tests].[test.assert_float_equals]|''
-	+ N''[tests].[test.assert_resultset_equals]|[tests].[test.assert_query_schemas_equal]|[tests].[test.assert_error]|[tests].[power@vectors]|''
+	+ N''[tests].[test.assert_resultset_equals]|[tests].[test.assert_schema_equals]|[tests].[test.assert_error]|[tests].[power@vectors]|''
 	+ N''[tests].[replicate@dimensions]'';
 
 PRINT N''Run basic tests (17 procedures, 25 cases with default global vectors)'';

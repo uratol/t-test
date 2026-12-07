@@ -31,8 +31,8 @@ execution. See the [API reference](api.md#assertions) for full contracts and lim
 | Table/view is empty | [`test.assert_empty_table`](#objects-empty-tables-and-table-data) |
 | Tables have matching columns and unordered rows | [`test.assert_equals_table`](#objects-empty-tables-and-table-data) |
 | SELECT result data matches | [`test.assert_resultset_equals`](#query-data-sql-server-only) |
-| SELECT column schemas match | [`test.assert_query_schemas_equal`](#query-schema) |
-| SELECT has an independently specified schema | [`test.assert_schema_signature`](#query-schema) |
+| SELECT column schemas match | [`test.assert_schema_equals`](#query-schema) |
+| SELECT has an independently specified schema | [`test.assert_signature`](#query-schema) |
 
 ## Values, patterns, and FLOAT
 
@@ -137,14 +137,14 @@ nullability, or collation. Never use them as substitutes for required data check
 Schema-qualify object references, such as `FROM dbo.Customer`: unqualified objects
 are rejected to prevent binding in the probe's `test` schema.
 
-- `assert_schema_signature` checks an independently written schema contract.
-- `assert_query_schemas_equal` compares two projections; different data can still
+- `assert_signature` checks an independently written schema contract.
+- `assert_schema_equals` compares two projections; different data can still
   have matching schemas.
 
 ```sql
-EXEC test.assert_schema_signature N'Integer identifier',
+EXEC test.assert_signature N'Integer identifier',
     N'[id] int', N'SELECT CAST(1 AS int) AS id';
-EXEC test.assert_query_schemas_equal N'Matching projections',
+EXEC test.assert_schema_equals N'Matching projections',
     N'SELECT CAST(0 AS int) AS id', N'SELECT CAST(99 AS int) AS id';
 ```
 
@@ -165,8 +165,8 @@ EXEC test.assert_resultset_equals N'ABS result data',
 
 Serialized JSON keys must match exactly, even in a case-insensitive database.
 This is not SQL projection identity: dotted columns and a JSON_QUERY object can
-produce the same JSON. Add `assert_query_schemas_equal` when column count/names/types
-must match, or `assert_schema_signature` for an independent expected schema.
+produce the same JSON. Add `assert_schema_equals` when column count/names/types
+must match, or `assert_signature` for an independent expected schema.
 
 - `assert_resultset_equals` rejects `id` versus `ID`; scalar text equality is not used.
 - `fail` rejects a missing exception, and `assert_error` verifies the mismatch.

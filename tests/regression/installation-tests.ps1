@@ -52,8 +52,9 @@ IF OBJECT_ID(N'test.error') IS NOT NULL
     THROW 51090, 'Legacy fixture collision; nothing was changed.', 1;
 IF OBJECT_ID(N'test.set_scope') IS NOT NULL OR OBJECT_ID(N'test.reset') IS NOT NULL
     OR OBJECT_ID(N'test.is_float_equals') IS NOT NULL
-    OR OBJECT_ID(N'test.assert_schema') IS NOT NULL OR OBJECT_ID(N'test.assert_schema_equals') IS NOT NULL
-    OR OBJECT_ID(N'$testSchemaQuoted.[test.assert_schema_equals]') IS NOT NULL
+    OR OBJECT_ID(N'test.assert_schema') IS NOT NULL OR OBJECT_ID(N'test.assert_query_schemas_equal') IS NOT NULL
+    OR OBJECT_ID(N'test.assert_schema_signature') IS NOT NULL
+    OR OBJECT_ID(N'$testSchemaQuoted.[test.assert_query_schemas_equal]') IS NOT NULL
     OR OBJECT_ID(N'$testSchemaQuoted.[test.set_scope@fc_context]') IS NOT NULL
     OR OBJECT_ID(N'$testSchemaQuoted.[test.set_registration_scope@fc_context]') IS NOT NULL
     OR OBJECT_ID(N'test.normalize_json') IS NOT NULL OR OBJECT_ID(N'test.normalize_number') IS NOT NULL
@@ -63,12 +64,12 @@ IF OBJECT_ID(N'test.set_scope') IS NOT NULL OR OBJECT_ID(N'test.reset') IS NOT N
     OR OBJECT_ID(N'$testSchemaQuoted.[test.normalize_number@fc_numbers]') IS NOT NULL
     OR EXISTS (SELECT 1 FROM test.test_vectors
         WHERE procedure_name IN (N'$testSchemaQuoted.[test.set_scope@fc_context]', N'$testSchemaQuoted.[test.set_registration_scope@fc_context]',
-            N'$testSchemaQuoted.[test.assert_schema_equals]', N'$testSchemaQuoted.[test.assert_query_schemas_equal]'))
+            N'$testSchemaQuoted.[test.assert_query_schemas_equal]', N'$testSchemaQuoted.[test.assert_schema_equals]'))
     THROW 51090, 'Run lifecycle checks before optional scope-test installation.', 1;
 IF OBJECT_ID(N'test.test_dimension_values', N'U') IS NOT NULL
     EXEC(N'IF EXISTS (SELECT 1 FROM test.test_dimension_values
         WHERE procedure_name IN (N''$testSchemaQuoted.[test.set_scope@fc_context]'', N''$testSchemaQuoted.[test.set_registration_scope@fc_context]'',
-            N''$testSchemaQuoted.[test.assert_schema_equals]'', N''$testSchemaQuoted.[test.assert_query_schemas_equal]''))
+            N''$testSchemaQuoted.[test.assert_query_schemas_equal]'', N''$testSchemaQuoted.[test.assert_schema_equals]''))
         THROW 51090, ''Scope-test dimension fixture collision; nothing was changed.'', 1;');
 "@
 
@@ -310,9 +311,11 @@ EXEC(N'CREATE FUNCTION test.is_float_equals(@expected float, @actual float, @tol
 EXEC(N'CREATE PROC [tests].[test.set_scope@fc_context] AS RETURN;');
 EXEC(N'CREATE PROC test.assert_schema @message nvarchar(max),
     @expected_schema nvarchar(max), @actual_query nvarchar(max) AS RETURN;');
-EXEC(N'CREATE PROC test.assert_schema_equals @message nvarchar(max),
+EXEC(N'CREATE PROC test.assert_query_schemas_equal @message nvarchar(max),
     @expected_query nvarchar(max), @actual_query nvarchar(max) AS RETURN;');
-EXEC(N'CREATE PROC [tests].[test.assert_schema_equals] AS RETURN;');
+EXEC(N'CREATE PROC test.assert_schema_signature @message nvarchar(max),
+    @expected_schema_signature nvarchar(max), @actual_query nvarchar(max) AS RETURN;');
+EXEC(N'CREATE PROC [tests].[test.assert_query_schemas_equal] AS RETURN;');
 EXEC(N'CREATE FUNCTION test.normalize_json(@value nvarchar(max)) RETURNS nvarchar(max) AS BEGIN RETURN @value; END;');
 EXEC(N'CREATE FUNCTION test.normalize_number(@value nvarchar(max)) RETURNS nvarchar(max) AS BEGIN RETURN @value; END;');
 EXEC(N'CREATE FUNCTION test.openjson_compare_value(@value nvarchar(max)) RETURNS bit AS BEGIN RETURN 1; END;');
@@ -321,8 +324,8 @@ EXEC(N'CREATE PROC [tests].[test.normalize_json@fc_numbers] AS RETURN;');
 EXEC(N'CREATE PROC [tests].[test.normalize_number@fc_numbers] AS RETURN;');
 EXEC test.vector N'$testSchemaQuoted.[test.set_scope@fc_context]', N'/* retained */';
 EXEC test.vector N'$testSchemaQuoted.[test.set_scope@fc_context]', N'/* retained */';
-EXEC test.vector N'$testSchemaQuoted.[test.assert_schema_equals]', N'/* retained */';
-EXEC test.vector N'$testSchemaQuoted.[test.assert_schema_equals]', N'/* retained */';
+EXEC test.vector N'$testSchemaQuoted.[test.assert_query_schemas_equal]', N'/* retained */';
+EXEC test.vector N'$testSchemaQuoted.[test.assert_query_schemas_equal]', N'/* retained */';
 INSERT test.test_dimension_values VALUES
     ('$testSchemaQuoted.[test.set_scope@fc_context]', '@retained', '7'),
     ('$testSchemaQuoted.[test.set_scope@fc_context]', '@retained', '7');
@@ -334,12 +337,13 @@ COMMIT;
     $legacyAssert = $callerAssert.Replace('IF @@TRANCOUNT > 0 ROLLBACK;', @"
 IF OBJECT_ID(N'test.set_scope', N'P') IS NULL OR OBJECT_ID(N'test.reset', N'P') IS NULL
     OR OBJECT_ID(N'test.is_float_equals', N'FN') IS NULL
-    OR OBJECT_ID(N'test.assert_schema', N'P') IS NULL OR OBJECT_ID(N'test.assert_schema_equals', N'P') IS NULL
-    OR OBJECT_ID(N'$testSchemaQuoted.[test.assert_schema_equals]', N'P') IS NULL
+    OR OBJECT_ID(N'test.assert_schema', N'P') IS NULL OR OBJECT_ID(N'test.assert_query_schemas_equal', N'P') IS NULL
+    OR OBJECT_ID(N'test.assert_schema_signature', N'P') IS NULL
+    OR OBJECT_ID(N'$testSchemaQuoted.[test.assert_query_schemas_equal]', N'P') IS NULL
     OR OBJECT_ID(N'test.normalize_json', N'FN') IS NULL
     OR OBJECT_ID(N'test.normalize_number', N'FN') IS NULL
     OR OBJECT_ID(N'test.openjson_compare_value', N'FN') IS NULL
-    OR (SELECT COUNT(*) FROM test.test_vectors WHERE procedure_name = '$testSchemaQuoted.[test.assert_schema_equals]') <> 2
+    OR (SELECT COUNT(*) FROM test.test_vectors WHERE procedure_name = '$testSchemaQuoted.[test.assert_query_schemas_equal]') <> 2
     OR OBJECT_ID(N'$testSchemaQuoted.[test.set_scope@fc_context]', N'P') IS NULL
     OR (SELECT COUNT(*) FROM test.test_vectors WHERE procedure_name = '$testSchemaQuoted.[test.set_scope@fc_context]') <> 2
     OR (SELECT COUNT(*) FROM test.test_dimension_values WHERE procedure_name = '$testSchemaQuoted.[test.set_scope@fc_context]') <> 2
@@ -360,9 +364,12 @@ IF @@TRANCOUNT > 0 ROLLBACK;
     $upgradeAssertions = @"
 IF OBJECT_ID(N'test.set_scope') IS NOT NULL OR OBJECT_ID(N'test.reset') IS NOT NULL
     OR OBJECT_ID(N'test.is_float_equals') IS NOT NULL
-    OR OBJECT_ID(N'test.assert_schema') IS NOT NULL OR OBJECT_ID(N'test.assert_schema_equals') IS NOT NULL
-    OR OBJECT_ID(N'$testSchemaQuoted.[test.assert_schema_equals]') IS NOT NULL
-    OR OBJECT_ID(N'$testSchemaQuoted.[test.assert_query_schemas_equal]', N'P') IS NULL
+    OR OBJECT_ID(N'test.assert_schema') IS NOT NULL OR OBJECT_ID(N'test.assert_query_schemas_equal') IS NOT NULL
+    OR OBJECT_ID(N'test.assert_schema_signature') IS NOT NULL
+    OR OBJECT_ID(N'test.assert_signature', N'P') IS NULL
+    OR OBJECT_ID(N'test.assert_schema_equals', N'P') IS NULL
+    OR OBJECT_ID(N'$testSchemaQuoted.[test.assert_query_schemas_equal]') IS NOT NULL
+    OR OBJECT_ID(N'$testSchemaQuoted.[test.assert_schema_equals]', N'P') IS NULL
     OR OBJECT_ID(N'$testSchemaQuoted.[test.set_scope@fc_context]') IS NOT NULL
     OR OBJECT_ID(N'$testSchemaQuoted.[test.set_registration_scope@fc_context]', N'P') IS NULL
     THROW 51099, 'API upgrade did not replace deprecated modules.', 1;
@@ -385,13 +392,13 @@ IF EXISTS (
     $null = Invoke-InstallationSql @"
 SELECT CASE WHEN procedure_name = '$testSchemaQuoted.[test.set_scope@fc_context]'
     THEN '$testSchemaQuoted.[test.set_registration_scope@fc_context]'
-    WHEN procedure_name = '$testSchemaQuoted.[test.assert_schema_equals]'
-    THEN '$testSchemaQuoted.[test.assert_query_schemas_equal]' ELSE procedure_name END AS procedure_name,
+    WHEN procedure_name = '$testSchemaQuoted.[test.assert_query_schemas_equal]'
+    THEN '$testSchemaQuoted.[test.assert_schema_equals]' ELSE procedure_name END AS procedure_name,
     parameters INTO #expected_vectors FROM test.test_vectors;
 SELECT CASE WHEN procedure_name = '$testSchemaQuoted.[test.set_scope@fc_context]'
     THEN '$testSchemaQuoted.[test.set_registration_scope@fc_context]'
-    WHEN procedure_name = '$testSchemaQuoted.[test.assert_schema_equals]'
-    THEN '$testSchemaQuoted.[test.assert_query_schemas_equal]' ELSE procedure_name END AS procedure_name,
+    WHEN procedure_name = '$testSchemaQuoted.[test.assert_query_schemas_equal]'
+    THEN '$testSchemaQuoted.[test.assert_schema_equals]' ELSE procedure_name END AS procedure_name,
     parameter_name, value INTO #expected_dimensions FROM test.test_dimension_values;
 GO
 $installer
@@ -402,9 +409,9 @@ GO
 UPDATE test.test_vectors SET procedure_name = CASE
     WHEN procedure_name = '$testSchemaQuoted.[test.set_registration_scope@fc_context]'
         THEN '$testSchemaQuoted.[test.set_scope@fc_context]'
-    ELSE '$testSchemaQuoted.[test.assert_schema_equals]' END
+    ELSE '$testSchemaQuoted.[test.assert_query_schemas_equal]' END
 WHERE parameters = '/* retained */' AND procedure_name IN
-    ('$testSchemaQuoted.[test.set_registration_scope@fc_context]', '$testSchemaQuoted.[test.assert_query_schemas_equal]');
+    ('$testSchemaQuoted.[test.set_registration_scope@fc_context]', '$testSchemaQuoted.[test.assert_schema_equals]');
 IF @@ROWCOUNT <> 4 THROW 51099, 'Orphan vector setup did not rewrite four saved rows.', 1;
 UPDATE test.test_dimension_values SET procedure_name = '$testSchemaQuoted.[test.set_scope@fc_context]'
 WHERE procedure_name = '$testSchemaQuoted.[test.set_registration_scope@fc_context]' AND parameter_name = '@retained';
@@ -487,8 +494,9 @@ EXEC(N'CREATE FUNCTION test.is_float_equals(@expected float, @actual float, @tol
     RETURNS bit AS BEGIN RETURN 0; END;');
 EXEC(N'CREATE PROC [tests].[test.set_scope@fc_context] AS RETURN;');
 EXEC(N'CREATE PROC test.assert_schema AS RETURN;');
-EXEC(N'CREATE PROC test.assert_schema_equals AS RETURN;');
-EXEC(N'CREATE PROC [tests].[test.assert_schema_equals] AS RETURN;');
+EXEC(N'CREATE PROC test.assert_query_schemas_equal AS RETURN;');
+EXEC(N'CREATE PROC test.assert_schema_signature AS RETURN;');
+EXEC(N'CREATE PROC [tests].[test.assert_query_schemas_equal] AS RETURN;');
 EXEC(N'CREATE FUNCTION test.normalize_json(@value nvarchar(max)) RETURNS nvarchar(max) AS BEGIN RETURN @value; END;');
 EXEC(N'CREATE FUNCTION test.normalize_number(@value nvarchar(max)) RETURNS nvarchar(max) AS BEGIN RETURN @value; END;');
 EXEC(N'CREATE FUNCTION test.openjson_compare_value(@value nvarchar(max)) RETURNS bit AS BEGIN RETURN 1; END;');
@@ -510,19 +518,19 @@ IF EXISTS (
     WHERE schema_id = SCHEMA_ID(N'test') AND type IN ('P', 'FN', 'V') AND name IN (
         N'throw', N'fail_no_error', N'assert_equals', N'assert_float_equals',
         N'assert_null', N'assert_not_null', N'assert_error', N'assert_resultset_equals',
-        N'get_query_schema', N'assert_schema_signature', N'assert_query_schemas_equal', N'log',
+        N'get_query_schema', N'assert_signature', N'assert_schema_signature', N'assert_schema_equals', N'log',
         N'assert_not_equals', N'assert_like', N'assert_object_exists', N'assert_object_does_not_exist',
         N'assert_empty_table', N'assert_equals_table', N'get_table_info',
         N'set_registration_scope', N'vector', N'dimension', N'clear_registrations', N'clear_all_registrations', N'run',
         N'throw_error', N'fail', N'_fail', N'format_message', N'is_json_equal', N'is_equal',
         N'is_equals', N'is_float_equal', N'is_null', N'is_not_null', N'test_procedures', N'test',
-        N'set_scope', N'reset', N'is_float_equals', N'assert_schema', N'assert_schema_equals',
+        N'set_scope', N'reset', N'is_float_equals', N'assert_schema', N'assert_query_schemas_equal',
         N'normalize_json', N'normalize_number', N'openjson_compare_value'))
     THROW 51099, 'Uninstall retained a public framework module.', 1;
 IF OBJECT_ID(N'$testSchemaQuoted.[test.set_scope@fc_context]') IS NOT NULL
     OR OBJECT_ID(N'$testSchemaQuoted.[test.set_registration_scope@fc_context]') IS NOT NULL
-    OR OBJECT_ID(N'$testSchemaQuoted.[test.assert_schema_equals]') IS NOT NULL
     OR OBJECT_ID(N'$testSchemaQuoted.[test.assert_query_schemas_equal]') IS NOT NULL
+    OR OBJECT_ID(N'$testSchemaQuoted.[test.assert_schema_equals]') IS NOT NULL
     OR OBJECT_ID(N'$testSchemaQuoted.[test.normalize_json@fc_normalization]') IS NOT NULL
     OR OBJECT_ID(N'$testSchemaQuoted.[test.normalize_json@fc_numbers]') IS NOT NULL
     OR OBJECT_ID(N'$testSchemaQuoted.[test.normalize_number@fc_numbers]') IS NOT NULL
@@ -562,10 +570,10 @@ IF COL_LENGTH(N'test.test_dimension_values', N'$annotationName') IS NOT NULL
         $null = Invoke-InstallationSql @"
 DELETE test.test_vectors WHERE procedure_name IN
     ('$testSchemaQuoted.[test.set_scope@fc_context]', '$testSchemaQuoted.[test.set_registration_scope@fc_context]',
-     '$testSchemaQuoted.[test.assert_schema_equals]', '$testSchemaQuoted.[test.assert_query_schemas_equal]');
+     '$testSchemaQuoted.[test.assert_query_schemas_equal]', '$testSchemaQuoted.[test.assert_schema_equals]');
 DELETE test.test_dimension_values WHERE procedure_name IN
     ('$testSchemaQuoted.[test.set_scope@fc_context]', '$testSchemaQuoted.[test.set_registration_scope@fc_context]',
-     '$testSchemaQuoted.[test.assert_schema_equals]', '$testSchemaQuoted.[test.assert_query_schemas_equal]');
+     '$testSchemaQuoted.[test.assert_query_schemas_equal]', '$testSchemaQuoted.[test.assert_schema_equals]');
 "@
     }
     if ($restoreFramework) {

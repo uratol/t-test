@@ -7,8 +7,8 @@ IF @@TRANCOUNT > 0 OR (@@OPTIONS & 2) = 2
 SET XACT_ABORT OFF;
 IF OBJECT_ID(N'test.assert_resultset_equals', N'P') IS NULL
     OR OBJECT_ID(N'test.get_query_schema', N'P') IS NULL
-    OR OBJECT_ID(N'test.assert_schema_signature', N'P') IS NULL
-    OR OBJECT_ID(N'test.assert_query_schemas_equal', N'P') IS NULL
+    OR OBJECT_ID(N'test.assert_signature', N'P') IS NULL
+    OR OBJECT_ID(N'test.assert_schema_equals', N'P') IS NULL
     OR OBJECT_ID(N'test.assert_not_equals', N'P') IS NULL
     OR OBJECT_ID(N'test.assert_like', N'P') IS NULL
     OR OBJECT_ID(N'test.assert_object_exists', N'P') IS NULL
@@ -445,8 +445,8 @@ BEGIN
     -- Act
     BEGIN TRY
         IF @api = 'D' EXEC test.assert_resultset_equals @name, @expected, @actual;
-        ELSE IF @api = 'Q' EXEC test.assert_query_schemas_equal @name, @expected, @actual;
-        ELSE IF @api = 'S' EXEC test.assert_schema_signature @name, @expected, @actual;
+        ELSE IF @api = 'Q' EXEC test.assert_schema_equals @name, @expected, @actual;
+        ELSE IF @api = 'S' EXEC test.assert_signature @name, @expected, @actual;
         ELSE IF @api = 'G' EXEC test.get_query_schema @name, @actual, @schema OUTPUT;
         ELSE IF @api = 'H'
         BEGIN

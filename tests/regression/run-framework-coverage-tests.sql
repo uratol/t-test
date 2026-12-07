@@ -66,7 +66,7 @@ DECLARE @positive_names nvarchar(max) = N'[
     "[tests].[data_types@basic]",
     "[tests].[test.assert_float_equals]",
     "[tests].[test.assert_resultset_equals]",
-    "[tests].[test.assert_query_schemas_equal]",
+    "[tests].[test.assert_schema_equals]",
     "[tests].[test.assert_error]",
     "[tests].[power@vectors]",
     "[tests].[replicate@dimensions]",

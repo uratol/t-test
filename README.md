@@ -174,7 +174,7 @@ Cross-session and external effects are not automatically undone by rollback.
 See the [hook parameters and failure rules](docs/api.md#testrun).
 
 Schema assertions require schema-qualified object references (`dbo.Customer`, not
-`Customer`) and [metadata-probe permissions](docs/api.md#testassert_query_schemas_equal).
+`Customer`) and [metadata-probe permissions](docs/api.md#testassert_schema_equals).
 CTE names and derived-table aliases remain unqualified.
 
 **Fabric restrictions matter:** session registration is unavailable; table assertions

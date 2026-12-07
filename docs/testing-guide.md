@@ -40,7 +40,7 @@ prefix are preserved.
 | `test.assert_equals` | Values, NULLs and caught mismatch |
 | `test.assert_float_equals` | Tolerance, NULLs and invalid/extreme inputs |
 | `test.assert_resultset_equals` | SQL Server-only ordered data, changed values and NULL versus absent columns |
-| `test.assert_query_schemas_equal` | Schemas, signatures, CTEs and caught mismatches |
+| `test.assert_schema_equals` | Schemas, signatures, CTEs and caught mismatches |
 | `test.assert_error` | Error number, LIKE message, state and invalid/sentinel contexts |
 | `test.assert_not_null` | Ordinary/empty bytes and NULL rejection |
 | `test.assert_null` | NULL and non-NULL rejection |
