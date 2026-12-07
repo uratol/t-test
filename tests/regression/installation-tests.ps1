@@ -211,10 +211,30 @@ IF (@@OPTIONS & 256) <> 0
 
 try {
     # Arrange
+    $restoreFramework = $true
     $null = Invoke-InstallationSql @"
-IF OBJECT_ID(N'test.error') IS NOT NULL
+IF OBJECT_ID(N'test.error') IS NOT NULL OR OBJECT_ID(N'test.fail_no_error') IS NOT NULL
     THROW 51090, 'Legacy fixture collision; nothing was changed.', 1;
-EXEC(N'CREATE FUNCTION [test].[error]() RETURNS int AS BEGIN RETURN NULL; END;');
+BEGIN TRY
+    BEGIN TRAN;
+    DROP PROCEDURE [test].[fail];
+    EXEC(N'CREATE FUNCTION [test].[fail](@message nvarchar(max)) RETURNS int AS
+        BEGIN RETURN test.throw_error(CONCAT(N''Unit-test fail: '', @message)); END;');
+    EXEC(N'CREATE PROCEDURE [test].[fail_no_error] AS
+        EXEC test.throw @message = N''Unit-test fail: <<No error>>'', @error_number = 70001;');
+    EXEC(N'CREATE PROCEDURE [tests].[test.fail@fc_failure] AS THROW 51099, ''Old scalar test was not refreshed'', 1;');
+    EXEC(N'CREATE PROCEDURE [tests].[test.fail_no_error@fc_no_error] AS THROW 51099, ''Old sentinel test was not refreshed'', 1;');
+    EXEC test.vector N'[tests].[test.fail@fc_failure]', N'/* retained failure */';
+    EXEC test.vector N'[tests].[test.fail@fc_failure]', N'/* retained failure */';
+    EXEC test.vector N'[tests].[test.fail_no_error@fc_no_error]', N'/* retained failure */';
+    EXEC test.vector N'[tests].[test.fail_no_error@fc_no_error]', N'/* retained failure */';
+    EXEC(N'CREATE FUNCTION [test].[error]() RETURNS int AS BEGIN RETURN NULL; END;');
+    COMMIT;
+END TRY
+BEGIN CATCH
+    IF @@TRANCOUNT > 0 ROLLBACK;
+    THROW;
+END CATCH;
 "@
     $legacyOwned = $true
 
@@ -225,8 +245,26 @@ EXEC(N'CREATE FUNCTION [test].[error]() RETURNS int AS BEGIN RETURN NULL; END;')
     $null = Invoke-InstallationSql @"
 IF OBJECT_ID(N'test.error', N'FN') IS NOT NULL
     THROW 51099, 'Installation retained the retired legacy sentinel.', 1;
-IF OBJECT_ID(N'test.fail_no_error', N'P') IS NULL
+IF OBJECT_ID(N'test.fail', N'P') IS NULL
     THROW 51099, 'Installation did not retain the replacement procedure.', 1;
+IF OBJECT_ID(N'test._fail', N'FN') IS NULL OR OBJECT_ID(N'test.fail', N'FN') IS NOT NULL
+    OR OBJECT_ID(N'test.fail_no_error') IS NOT NULL
+    THROW 51099, 'Installation did not migrate the failure-helper names.', 1;
+IF OBJECT_ID(N'[tests].[test.fail@fc_failure]') IS NOT NULL
+    OR OBJECT_ID(N'[tests].[test.fail_no_error@fc_no_error]') IS NOT NULL
+    OR (SELECT COUNT(*) FROM test.test_vectors
+        WHERE procedure_name = N'$testSchemaQuoted.[test._fail@fc_failure]'
+            AND parameters = N'/* retained failure */') <> 2
+    OR (SELECT COUNT(*) FROM test.test_vectors
+        WHERE procedure_name = N'$testSchemaQuoted.[test.fail@fc_no_error]'
+            AND parameters = N'/* retained failure */') <> 2
+    THROW 51099, 'Installation did not migrate failure self-tests and duplicate registrations.', 1;
+EXEC [tests].[test._fail@fc_failure];
+EXEC [tests].[test.fail@fc_no_error];
+EXEC test.clear_registrations N'$testSchemaQuoted.[test._fail@fc_failure]';
+EXEC test.clear_registrations N'$testSchemaQuoted.[test.fail@fc_no_error]';
+DROP PROCEDURE [tests].[test._fail@fc_failure];
+DROP PROCEDURE [tests].[test.fail@fc_no_error];
 "@
 
     # Arrange
@@ -476,7 +514,7 @@ IF EXISTS (
         N'assert_not_equals', N'assert_like', N'assert_object_exists', N'assert_object_does_not_exist',
         N'assert_empty_table', N'assert_equals_table', N'get_table_info',
         N'set_registration_scope', N'vector', N'dimension', N'clear_registrations', N'clear_all_registrations', N'run',
-        N'throw_error', N'fail', N'format_message', N'is_json_equal', N'is_equal',
+        N'throw_error', N'fail', N'_fail', N'format_message', N'is_json_equal', N'is_equal',
         N'is_equals', N'is_float_equal', N'is_null', N'is_not_null', N'test_procedures', N'test',
         N'set_scope', N'reset', N'is_float_equals', N'assert_schema', N'assert_schema_equals',
         N'normalize_json', N'normalize_number', N'openjson_compare_value'))

@@ -27,7 +27,7 @@ DECLARE @probes TABLE (object_id int);
 DECLARE @i int = 1, @count int, @name nvarchar(100), @api char(1),
     @expected nvarchar(max), @actual nvarchar(max), @schema nvarchar(max),
     @expected_error int, @expected_pattern nvarchar(300),
-    @error int, @error_message nvarchar(max), @failure nvarchar(2048),
+    @error int, @error_state int, @error_message nvarchar(max), @failure nvarchar(2048),
     @whitespace nvarchar(4) = N' ' + NCHAR(9) + NCHAR(10) + NCHAR(13),
     @long_query nvarchar(max), @max_pattern nvarchar(max),
     @expected_created bit = 0, @actual_created bit = 0, @different_created bit = 0,
@@ -413,6 +413,21 @@ INSERT @cases (name, api, actual, error_number, error_pattern) VALUES
     (N'error LIKE exact byte limit', 'A', REPLICATE(CONVERT(nvarchar(max), N'%'), 4000), 0, NULL),
     (N'error LIKE oversized pattern', 'A', REPLICATE(CONVERT(nvarchar(max), N'%'), 4000) + N'z', 70001, N'%must not exceed 8000 bytes%');
 
+INSERT @cases (name, api, expected, error_number, expected_diagnostic) VALUES
+    (N'fail NULL message', 'B', NULL, 70001, N'Unit-test fail: <<No error>>'),
+    (N'fail empty message', 'B', N'', 70001, N'Unit-test fail: <<No error>>'),
+    (N'fail literal percent and Unicode', 'B', N'100% ' + NCHAR(233), 70001,
+        N'Unit-test fail: <<No error>>: 100% ' + NCHAR(233)),
+    (N'fail bounded percent message', 'B', REPLICATE(CONVERT(nvarchar(max), N'%'), 1001), 70001,
+        N'Unit-test fail: <<No error>>: ' + REPLICATE(CONVERT(nvarchar(max), N'%'), 1000));
+INSERT @cases (name, api, expected, actual, error_number, error_pattern, expected_diagnostic) VALUES
+    (N'custom sentinel without filters', 'R', N'The operation should fail', NULL, 70001,
+        N'%Expected a caught error; none was caught.%The operation should fail%',
+        N'Unit-test fail: custom sentinel without filters. Expected a caught error; none was caught. Unit-test fail: <<No error>>: The operation should fail'),
+    (N'custom sentinel with matching filters', 'R', N'The operation should fail', N'filters', 70001,
+        N'%Expected a caught error; none was caught.%The operation should fail%',
+        N'Unit-test fail: custom sentinel with matching filters. Expected a caught error; none was caught. Unit-test fail: <<No error>>: The operation should fail');
+
 SET @count = (SELECT COUNT(*) FROM @cases);
 WHILE @i <= @count
 BEGIN
@@ -421,7 +436,7 @@ BEGIN
         @expected_error = error_number, @expected_pattern = error_pattern,
         @call_message = COALESCE(message, name), @expected_diagnostic = expected_diagnostic, @tolerance = tolerance
     FROM @cases WHERE id = @i;
-    SELECT @error = 0, @error_message = NULL, @schema = N'stale output';
+    SELECT @error = 0, @error_state = NULL, @error_message = NULL, @schema = N'stale output';
     DELETE @probes;
     INSERT @probes
         SELECT object_id FROM sys.views
@@ -459,6 +474,17 @@ BEGIN
                 EXEC test.assert_error @name, 51024, @actual, 1;
             END CATCH;
         END;
+        ELSE IF @api = 'B' EXEC test.fail @expected;
+        ELSE IF @api = 'R'
+        BEGIN
+            BEGIN TRY
+                EXEC test.fail @expected;
+            END TRY
+            BEGIN CATCH
+                IF @actual = N'filters' EXEC test.assert_error @name, 70001, N'%The operation should fail%', 1;
+                ELSE EXEC test.assert_error @name;
+            END CATCH;
+        END;
         ELSE IF @api = 'L' EXEC test.assert_like @call_message, @expected, @actual;
         ELSE IF @api = 'O' EXEC test.assert_object_exists @name, @actual;
         ELSE IF @api = 'X' EXEC test.assert_object_does_not_exist @name, @actual;
@@ -466,7 +492,7 @@ BEGIN
         ELSE IF @api = 'T' EXEC test.assert_equals_table @name, @expected, @actual;
     END TRY
     BEGIN CATCH
-        SELECT @error = ERROR_NUMBER(), @error_message = ERROR_MESSAGE();
+        SELECT @error = ERROR_NUMBER(), @error_state = ERROR_STATE(), @error_message = ERROR_MESSAGE();
     END CATCH;
     IF @api = 'H'
     BEGIN
@@ -480,6 +506,8 @@ BEGIN
 
     -- Assert
     IF @error <> @expected_error OR (@api = 'H' AND @probe_leaked = 1) OR
+        (@api = 'B' AND (@error_state <> 1 OR CONVERT(varbinary(max), @error_message)
+            <> CONVERT(varbinary(max), @expected_diagnostic))) OR
         (@expected_pattern IS NOT NULL AND COALESCE(@error_message, N'') NOT LIKE @expected_pattern)
         OR (@api = 'G' AND @expected_error = 0 AND
             (@schema IS NULL OR CONVERT(varbinary(max), @schema) <> CONVERT(varbinary(max), @expected)))

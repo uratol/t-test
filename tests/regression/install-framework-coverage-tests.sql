@@ -11,7 +11,7 @@ INSERT #fc_run VALUES (0);
 IF @@TRANCOUNT > 0
     THROW 51090, 'Install framework tests outside a transaction.', 1;
 IF OBJECT_ID(N'test.run', N'P') IS NULL OR OBJECT_ID(N'test.is_equal', N'FN') IS NULL
-    OR OBJECT_ID(N'test.fail_no_error', N'P') IS NULL
+    OR OBJECT_ID(N'test.fail', N'P') IS NULL
     OR OBJECT_ID(N'test.assert_error', N'P') IS NULL
     OR OBJECT_ID(N'test.set_registration_scope', N'P') IS NULL
     OR OBJECT_ID(N'test.vector', N'P') IS NULL
@@ -238,8 +238,8 @@ BEGIN
 	-- Act
 	BEGIN TRY
 		IF @i = 0 SET @result = test.throw_error(N''fc raw error'');
-		ELSE IF @i = 1 SET @result = test.fail(N''fc explicit fail'');
-		ELSE EXEC test.fail_no_error;
+		ELSE IF @i = 1 SET @result = test._fail(N''fc explicit fail'');
+		ELSE EXEC test.fail;
 	END TRY
 	BEGIN CATCH
 		-- Assert
@@ -324,9 +324,9 @@ END CATCH;
 IF @caught = 0 THROW 51091, ''assert_not_null accepted NULL.'', 1;');
 GO
 IF EXISTS (SELECT 1 FROM #fc_run WHERE ready = 1)
-	EXEC(N'CREATE OR ALTER PROC [tests].[test.fail@fc_failure]
+	EXEC(N'CREATE OR ALTER PROC [tests].[test._fail@fc_failure]
 AS
-PRINT N''Call fail() with a numeric message and with NULL.'';
+PRINT N''Call test._fail() with a numeric message and with NULL.'';
 PRINT N''Expect: both calls throw; both exceptions are caught.'';
 
 DECLARE @result int, @caught bit;
@@ -336,34 +336,34 @@ SET @caught = 0;
 
 -- Act
 BEGIN TRY
-	SET @result = test.fail(N''123'');
+	SET @result = test._fail(N''123'');
 END TRY
 BEGIN CATCH
 	-- Assert
 	IF ERROR_NUMBER() = 245 AND CHARINDEX(N''Unit-test fail: 123'', ERROR_MESSAGE()) > 0 SET @caught = 1;
 END CATCH;
 
-IF @caught = 0 THROW 51091, ''fail did not reject a numeric-only message.'', 1;
+IF @caught = 0 THROW 51091, ''test._fail did not reject a numeric-only message.'', 1;
 
 -- Arrange
 SET @caught = 0;
 
 -- Act
 BEGIN TRY
-	SET @result = test.fail(NULL);
+	SET @result = test._fail(NULL);
 END TRY
 BEGIN CATCH
 	-- Assert
 	IF ERROR_NUMBER() = 245 AND CHARINDEX(N''Unit-test fail:'', ERROR_MESSAGE()) > 0 SET @caught = 1;
 END CATCH;
 
-IF @caught = 0 THROW 51091, ''fail(NULL) did not raise a failure.'', 1;');
+IF @caught = 0 THROW 51091, ''test._fail(NULL) did not raise a failure.'', 1;');
 GO
 IF EXISTS (SELECT 1 FROM #fc_run WHERE ready = 1)
 BEGIN
-	EXEC(N'CREATE OR ALTER PROC [tests].[test.fail_no_error@fc_no_error]
+	EXEC(N'CREATE OR ALTER PROC [tests].[test.fail@fc_no_error]
 AS
-PRINT N''Call fail_no_error after an expected error is missing.'';
+PRINT N''Call test.fail after an expected error is missing.'';
 PRINT N''Expect: its no-error marker is raised and caught.'';
 
 DECLARE @caught bit;
@@ -373,14 +373,14 @@ SET @caught = 0;
 
 -- Act
 BEGIN TRY
-	EXEC test.fail_no_error;
+	EXEC test.fail;
 END TRY
 BEGIN CATCH
 	-- Assert
 	IF ERROR_NUMBER() = 70001 AND ERROR_MESSAGE() LIKE N''Unit-test fail: <<No error>>%'' SET @caught = 1;
 END CATCH;
 
-IF @caught = 0 THROW 51091, ''fail_no_error did not raise its no-error marker.'', 1;');
+IF @caught = 0 THROW 51091, ''test.fail did not raise its no-error marker.'', 1;');
 	DROP PROCEDURE IF EXISTS [tests].[test.error@fc_no_error];
 END;
 GO
@@ -410,7 +410,7 @@ END CATCH;
 
 -- Act
 BEGIN TRY
-	EXEC test.fail_no_error;
+	EXEC test.fail;
 END TRY
 BEGIN CATCH
 	BEGIN TRY
@@ -499,7 +499,7 @@ SET @caught = 0;
 
 -- Act
 BEGIN TRY
-	EXEC test.fail_no_error;
+	EXEC test.fail;
 END TRY
 BEGIN CATCH
 	BEGIN TRY
@@ -929,27 +929,37 @@ EXEC sys.sp_set_session_context @key = N''ttest:vectors:scope'', @value = @previ
 GO
 IF EXISTS (SELECT 1 FROM #fc_run WHERE ready = 1)
 BEGIN
-	DECLARE @replacement_id int = OBJECT_ID(N'[tests].[test.set_registration_scope@fc_context]', N'P'),
+	DECLARE @replacement_id int, @legacy nvarchar(128), @rename_no int = 1,
 		@replacement nvarchar(517), @schema nvarchar(128), @sql nvarchar(max);
-	IF @replacement_id IS NOT NULL
+	WHILE @rename_no <= 3
 	BEGIN
+		SELECT @legacy = CASE @rename_no WHEN 1 THEN N'test.set_scope@fc_context'
+			WHEN 2 THEN N'test.fail@fc_failure' ELSE N'test.fail_no_error@fc_no_error' END,
+			@replacement_id = CASE @rename_no WHEN 1 THEN OBJECT_ID(N'[tests].[test.set_registration_scope@fc_context]', N'P')
+				WHEN 2 THEN OBJECT_ID(N'[tests].[test._fail@fc_failure]', N'P')
+				ELSE OBJECT_ID(N'[tests].[test.fail@fc_no_error]', N'P') END;
+		IF @replacement_id IS NOT NULL
+		BEGIN
 		SELECT @schema = OBJECT_SCHEMA_NAME(@replacement_id),
 			@replacement = QUOTENAME(OBJECT_SCHEMA_NAME(@replacement_id)) + N'.' + QUOTENAME(OBJECT_NAME(@replacement_id));
 		SET @sql = N'UPDATE test.test_vectors SET procedure_name = @replacement
-			WHERE PARSENAME(CONVERT(nvarchar(max), procedure_name), 1) COLLATE DATABASE_DEFAULT = N''test.set_scope@fc_context''
+			WHERE PARSENAME(CONVERT(nvarchar(max), procedure_name), 1) COLLATE DATABASE_DEFAULT = @legacy
 				AND PARSENAME(CONVERT(nvarchar(max), procedure_name), 2) COLLATE DATABASE_DEFAULT = @schema
 				AND PARSENAME(CONVERT(nvarchar(max), procedure_name), 3) IS NULL
 				AND PARSENAME(CONVERT(nvarchar(max), procedure_name), 4) IS NULL;';
 		IF OBJECT_ID(N'test.test_vectors', N'U') IS NOT NULL
-			EXEC sys.sp_executesql @sql, N'@replacement nvarchar(517), @schema nvarchar(128)',
-				@replacement = @replacement, @schema = @schema;
+			EXEC sys.sp_executesql @sql, N'@replacement nvarchar(517), @legacy nvarchar(128), @schema nvarchar(128)',
+				@replacement = @replacement, @legacy = @legacy, @schema = @schema;
 		IF OBJECT_ID(N'test.test_dimension_values', N'U') IS NOT NULL
 		BEGIN
 			SET @sql = REPLACE(@sql, N'test.test_vectors', N'test.test_dimension_values');
-			EXEC sys.sp_executesql @sql, N'@replacement nvarchar(517), @schema nvarchar(128)',
-				@replacement = @replacement, @schema = @schema;
+			EXEC sys.sp_executesql @sql, N'@replacement nvarchar(517), @legacy nvarchar(128), @schema nvarchar(128)',
+				@replacement = @replacement, @legacy = @legacy, @schema = @schema;
 		END;
-		DROP PROCEDURE IF EXISTS [tests].[test.set_scope@fc_context];
+		SET @sql = N'DROP PROCEDURE IF EXISTS ' + QUOTENAME(@schema) + N'.' + QUOTENAME(@legacy) + N';';
+		EXEC sys.sp_executesql @sql;
+		END;
+		SET @rename_no += 1;
 	END;
 END;
 GO
@@ -1018,8 +1028,8 @@ DECLARE @required_tests nvarchar(max) = N'[
     "[tests].[test.throw_error@fc_error_helpers]",
     "[tests].[test.assert_null@fc_null]",
     "[tests].[test.assert_not_null@fc_not_null]",
-    "[tests].[test.fail@fc_failure]",
-    "[tests].[test.fail_no_error@fc_no_error]",
+    "[tests].[test._fail@fc_failure]",
+    "[tests].[test.fail@fc_no_error]",
     "[tests].[test.assert_error@fc_patterns]",
     "[tests].[test.assert_error@fc_error_assertions]",
     "[tests].[test.format_message@fc_parameters]",

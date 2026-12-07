@@ -3,6 +3,19 @@
 This describes the JSON, error-helper and runner changes in `install.sql`.
 It separates compatibility changes from bug fixes.
 
+## Failure-helper naming
+
+- The scalar `test.fail(@message)` function is now `test._fail(@message)`, an
+  internal-style helper. Update custom scalar calls to the new name.
+- The `test.fail_no_error` procedure is now `test.fail`. Update missing-error
+  checks to `EXEC test.fail;`. It raises error 70001, state 1, with
+  `Unit-test fail: <<No error>>`. An optional `@message nvarchar(1000)` appends
+  `: ` and custom text; omitted, NULL and empty messages preserve the original
+  sentinel. `assert_error` rejects both reserved forms and retains custom text
+  in its diagnostic. This remains a missing-error signal, not a general failure API.
+- Installation refreshes shipped callers and retires both former definitions.
+  Uninstallation removes current and legacy names.
+
 ## Platform and deployment hardening
 
 - Comment-aware query delimiter handling preserves literals, quoted identifiers and

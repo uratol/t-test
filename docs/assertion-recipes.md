@@ -71,14 +71,14 @@ EXEC test.assert_not_null N'Empty bytes are still present', 0x;
 
 Assert the error inside CATCH, not by comparing `ERROR_NUMBER()` manually.
 
-- `test.fail_no_error` prevents a false pass if conversion unexpectedly succeeds.
+- `test.fail` prevents a false pass if conversion unexpectedly succeeds.
 - `assert_error` checks the caught number; it rejects the missing-error sentinel.
 
 ```sql
 DECLARE @input nvarchar(30) = N'not-an-int', @actual int;
 BEGIN TRY
     SET @actual = CONVERT(int, @input);
-    EXEC test.fail_no_error;
+    EXEC test.fail;
 END TRY
 BEGIN CATCH
     EXEC test.assert_error N'Invalid integer conversion', @expected_number = 245;
@@ -169,13 +169,13 @@ produce the same JSON. Add `assert_query_schemas_equal` when column count/names/
 must match, or `assert_schema_signature` for an independent expected schema.
 
 - `assert_resultset_equals` rejects `id` versus `ID`; scalar text equality is not used.
-- `fail_no_error` rejects a missing exception, and `assert_error` verifies the mismatch.
+- `fail` rejects a missing exception, and `assert_error` verifies the mismatch.
 
 ```sql
 BEGIN TRY
     EXEC test.assert_resultset_equals N'Output aliases',
         N'SELECT 1 AS id', N'SELECT 1 AS ID';
-    EXEC test.fail_no_error;
+    EXEC test.fail;
 END TRY
 BEGIN CATCH
     EXEC test.assert_error N'Case-only aliases must fail',

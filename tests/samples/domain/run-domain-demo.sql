@@ -55,7 +55,7 @@ BEGIN TRY
     INSERT dbo.DimCustomer VALUES (4, 'Customer D', 'not-an-email'), (5, 'Customer A', 'customer.a2@example.com');
     BEGIN TRY
         EXEC [tests].[dbo.DimCustomer@email_is_valid];
-        EXEC test.fail_no_error;
+        EXEC test.fail;
     END TRY
     BEGIN CATCH
         EXEC test.assert_error N'The email rule must reject malformed data', 70001,
@@ -63,7 +63,7 @@ BEGIN TRY
     END CATCH;
     BEGIN TRY
         EXEC [tests].[dbo.DimCustomer@name_is_unique];
-        EXEC test.fail_no_error;
+        EXEC test.fail;
     END TRY
     BEGIN CATCH
         EXEC test.assert_error N'The uniqueness rule must reject repeated names', 70001,

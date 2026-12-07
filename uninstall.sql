@@ -78,7 +78,9 @@ BEGIN TRY
 	DROP PROCEDURE IF EXISTS [tests].[test.assert_null@fc_null];
 	DROP PROCEDURE IF EXISTS [tests].[test.assert_not_null@fc_not_null];
 	DROP PROCEDURE IF EXISTS [tests].[test.fail@fc_failure];
+	DROP PROCEDURE IF EXISTS [tests].[test._fail@fc_failure];
 	DROP PROCEDURE IF EXISTS [tests].[test.fail_no_error@fc_no_error];
+	DROP PROCEDURE IF EXISTS [tests].[test.fail@fc_no_error];
 	DROP PROCEDURE IF EXISTS [tests].[test.error@fc_no_error];
 	DROP PROCEDURE IF EXISTS [tests].[test.assert_error_like@fc_patterns];
 	DROP PROCEDURE IF EXISTS [tests].[test.assert_error_number@fc_error_assertions];
@@ -172,6 +174,8 @@ BEGIN TRY
 		DROP PROCEDURE [test].[assert_error];
 	IF OBJECT_ID(N''[test].[fail_no_error]'', N''P'') IS NOT NULL
 		DROP PROCEDURE [test].[fail_no_error];
+	IF OBJECT_ID(N''[test].[fail]'', N''P'') IS NOT NULL
+		DROP PROCEDURE [test].[fail];
 	DROP PROCEDURE IF EXISTS [test].[throw];
 	DROP PROCEDURE IF EXISTS [test].[log];
 	IF OBJECT_ID(N''[test].[test]'', N''V'') IS NOT NULL
@@ -199,6 +203,8 @@ BEGIN TRY
 		DROP FUNCTION [test].[fail_no_error];
 	IF OBJECT_ID(N''[test].[fail]'', N''FN'') IS NOT NULL
 		DROP FUNCTION [test].[fail];
+	IF OBJECT_ID(N''[test].[_fail]'', N''FN'') IS NOT NULL
+		DROP FUNCTION [test].[_fail];
 	IF OBJECT_ID(N''[test].[is_equal]'', N''FN'') IS NOT NULL
 		DROP FUNCTION [test].[is_equal];
 	IF OBJECT_ID(N''[test].[is_equals]'', N''FN'') IS NOT NULL

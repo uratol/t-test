@@ -196,7 +196,7 @@ First prove that each rule independently raises its expected assertion, then exp
 two failed cases from the combined runner, not missing-object/column errors.
 
 - Direct rule calls plus `test.assert_error` verify each assertion's number and
-  message; `test.fail_no_error` rejects a validator that silently passes.
+  message; `test.fail` rejects a validator that silently passes.
 - Targeted DELETE removes only the two added demo rows, then the rules must pass
   again. The runner's aggregate 70000 alone does not prove both rules failed.
 
@@ -208,7 +208,7 @@ VALUES (4, 'Customer D', 'not-an-email'),
 BEGIN TRY
     BEGIN TRY
         EXEC [tests].[dbo.DimCustomer@email_is_valid];
-        EXEC test.fail_no_error;
+        EXEC test.fail;
     END TRY
     BEGIN CATCH
         EXEC test.assert_error N'The email rule must reject the malformed email',
@@ -218,7 +218,7 @@ BEGIN TRY
 
     BEGIN TRY
         EXEC [tests].[dbo.DimCustomer@name_is_unique];
-        EXEC test.fail_no_error;
+        EXEC test.fail;
     END TRY
     BEGIN CATCH
         EXEC test.assert_error N'The uniqueness rule must reject the repeated name',
@@ -228,7 +228,7 @@ BEGIN TRY
 
     BEGIN TRY
         EXEC test.run @test_names = N'[tests].[dbo.DimCustomer@email_is_valid]|[tests].[dbo.DimCustomer@name_is_unique]';
-        EXEC test.fail_no_error;
+        EXEC test.fail;
     END TRY
     BEGIN CATCH
         EXEC test.assert_error N'The two rejected rules must fail the combined run',

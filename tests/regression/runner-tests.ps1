@@ -425,7 +425,7 @@ DECLARE @target nvarchar(517) = $(Sql-Literal $target), @caught int = 0;
 EXEC(N'ALTER PROC $target @mode nvarchar(16) = N''$defaultMode'' AS
 BEGIN
     DECLARE @value int;
-    IF @mode = N''fail'' SET @value = test.fail(N''localized assertion'');
+    IF @mode = N''fail'' SET @value = test._fail(N''localized assertion'');
     ELSE IF @mode = N''conversion'' SET @value = CONVERT(int, N''prefix Unit-test fail: ordinary conversion'');
 END;');
 $registration

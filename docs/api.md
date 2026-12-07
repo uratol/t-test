@@ -75,8 +75,8 @@ installer replaces the old assertion functions and refreshes shipped tests.
   - [test.clear_all_registrations](#testclear_all_registrations):
     Explicitly delete every registration in the selected store.
 - **Failure and error helpers**
-  - [test.fail](#testfail): Raise an assertion failure from a scalar expression.
-  - [test.fail_no_error](#testfail_no_error): Fail when an operation expected to throw succeeds.
+  - [test._fail](#test_fail): Internal scalar assertion-failure helper.
+  - [test.fail](#testfail): Fail when an operation expected to throw succeeds.
   - [test.throw_error](#testthrow_error):
     Raise a low-level conversion error from a scalar expression.
   - [test.throw](#testthrow): Raise a configurable native error with optional procedure context.
@@ -137,8 +137,8 @@ installer replaces the old assertion functions and refreshes shipped tests.
 
 | API | Type | Purpose |
 | --- | --- | --- |
-| [test.fail](#testfail) | Function | Raise an assertion failure. |
-| [test.fail_no_error](#testfail_no_error) | Procedure | Fail when an expected exception did not occur. |
+| [test._fail](#test_fail) | Function | Internal scalar assertion-failure helper. |
+| [test.fail](#testfail) | Procedure | Fail when an expected exception did not occur. |
 | [test.throw_error](#testthrow_error) | Function | Raise a low-level error from a scalar function. |
 | [test.throw](#testthrow) | Procedure | Raise error 70000 with optional procedure context. |
 
@@ -366,9 +366,11 @@ Checks `ERROR_NUMBER()`, `ERROR_MESSAGE()` and `ERROR_STATE()` inside CATCH.
 NULL or DEFAULT skips an individual filter, but a genuine caught error is still
 required. The message filter uses SQL LIKE, not literal equality, and must not
 exceed 8,000 bytes (4,000 UTF-16 code units); larger filters raise assertion 70001.
-Calls outside CATCH and the `fail_no_error` sentinel are rejected.
-The sentinel is specifically error 70001, state 1, with the exact message
-`Unit-test fail: <<No error>>`; that fragment inside another error is not a sentinel.
+Calls outside CATCH and the `fail` sentinel are rejected.
+The sentinel is error 70001, state 1, with the exact message
+`Unit-test fail: <<No error>>` or that exact prefix followed by `: ` and a custom
+message. These message forms are reserved for `test.fail`; the marker elsewhere
+inside another error is not a sentinel.
 
 **Syntax**
 
@@ -665,9 +667,11 @@ SELECT test.format_message(
 -- Customer 42: active
 ```
 
-### test.fail
+### test._fail
 
-Always raises an assertion failure with the `Unit-test fail:` marker. Its declared
+Internal scalar helper, renamed from the former `test.fail` function. Prefer
+assertion procedures in ordinary tests. Always raises an assertion failure with
+the `Unit-test fail:` marker. Its declared
 return type is int, but it does not return successfully. The runner classifies
 this as an assertion failure rather than an unexpected exception.
 On SQL Server, this classification also supports localized conversion-error messages.
@@ -675,26 +679,32 @@ On SQL Server, this classification also supports localized conversion-error mess
 **Syntax**
 
 ```sql
-test.fail(@message nvarchar(max)) RETURNS int
+test._fail(@message nvarchar(max)) RETURNS int
 ```
 
 **Example: intentionally fails**
 
 ```sql
-SELECT test.fail(N'Expected a positive balance');
+SELECT test._fail(N'Expected a positive balance');
 ```
 
-### test.fail_no_error
+### test.fail
 
 Always raises native error 70001 containing `Unit-test fail: <<No error>>`. Place it immediately after an
 operation expected to throw, in the same TRY block. If the operation succeeds,
 the sentinel prevents a false pass: error assertion helpers reject its marker.
 This procedure never succeeds and has no scalar return value.
+Renamed from `test.fail_no_error`. An optional `@message nvarchar(1000) = NULL`
+adds diagnostic text after the marker; omitted, NULL and empty messages preserve
+the original sentinel. Longer inputs are truncated to the parameter's 1,000
+UTF-16 code-unit limit. The custom text is retained when `assert_error` rejects
+the sentinel. It signals a missing expected error, not a general custom failure.
 
 **Syntax**
 
 ```sql
-EXEC test.fail_no_error;
+EXEC test.fail;
+EXEC test.fail @message = N'The operation should fail before this line';
 ```
 
 **Example**
@@ -702,7 +712,7 @@ EXEC test.fail_no_error;
 ```sql
 BEGIN TRY
     EXEC test.assert_equals N'Different values', N'left', N'right';
-    EXEC test.fail_no_error;
+    EXEC test.fail N'The assertion should fail before this line';
 END TRY
 BEGIN CATCH
     EXEC test.assert_error N'Unequal values must fail', 70001,
@@ -715,7 +725,7 @@ END CATCH;
 Raises a low-level conversion error for a non-NULL message; NULL returns NULL.
 Diagnostics are limited to the first 4,000 characters. Numeric or empty messages
 are prefixed so they still cause an error. This helper does not add the assertion
-marker; use `test.fail` to report an assertion failure.
+marker; the internal `test._fail` function adds that assertion-failure marker.
 
 **Syntax**
 
@@ -1106,7 +1116,7 @@ EXEC test.log
 
 Raises error 70000 with state 1 by default. An optional procedure object ID appends
 `<Procedure:> [schema].[procedure]` to the message. This is an exception, not the
-assertion-failure marker produced by `test.fail`. Assertions reuse this procedure
+assertion-failure marker produced by `test._fail`. Assertions reuse this procedure
 with `@error_number = 70001` and the `Unit-test fail:` prefix.
 
 **Syntax**

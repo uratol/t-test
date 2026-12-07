@@ -163,7 +163,7 @@ inside CATCH because that is where the error record is available.
 
 - `test.assert_error` verifies the caught error against its supplied number, optional
   LIKE message pattern, and optional state; here only native error number 245 is checked.
-- `test.fail_no_error` fails if CAST unexpectedly succeeds. Its sentinel is rejected
+- `test.fail` fails if CAST unexpectedly succeeds. Its sentinel is rejected
   by `assert_error`; `test.run` reports PASS only when the expected error is verified.
 
 ```sql
@@ -180,7 +180,7 @@ BEGIN
     -- Act
     BEGIN TRY
         SET @actual = CAST(@input AS int);
-        EXEC test.fail_no_error;
+        EXEC test.fail;
     END TRY
     BEGIN CATCH
         -- Assert
@@ -197,7 +197,7 @@ verified. Error 245 is the native integer-conversion error; avoid matching local
 message text unless the test deliberately targets it. `assert_error` also supports
 optional LIKE-pattern and state filters.
 
-If CAST stops raising an error, `fail_no_error` raises the `<<No error>>` sentinel.
+If CAST stops raising an error, `fail` raises the `<<No error>>` sentinel.
 `assert_error` rejects that sentinel even when filters are omitted. An empty CATCH
 would incorrectly hide the regression.
 
@@ -313,7 +313,7 @@ for the framework regression suite.
 | `assert_equals` | 1 and 2 |
 | `assert_null`, `assert_not_null` | 2 |
 | `assert_float_equals` | 3 |
-| `assert_error` and the `fail_no_error` helper | 4 |
+| `assert_error` and the `fail` helper | 4 |
 | `assert_resultset_equals` | 5 |
 | `assert_schema_signature`, `assert_query_schemas_equal` | 6 |
 | `assert_not_equals` | [Scalar examples](assertion-recipes.md#values-patterns-and-float) |

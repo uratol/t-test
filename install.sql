@@ -136,7 +136,7 @@ begin
 	return @return_value
 end'';
 
-EXEC sys.sp_executesql N''CREATE OR ALTER function [test].[fail](
+EXEC sys.sp_executesql N''CREATE OR ALTER function [test].[_fail](
 @message nvarchar(max)
 )
 returns int
@@ -336,11 +336,17 @@ as
 
 	throw @error_number, @message, 1;'';
 
-EXEC sys.sp_executesql N''CREATE OR ALTER PROC [test].[fail_no_error]
+EXEC sys.sp_executesql N''IF OBJECT_ID(N''''[test].[fail]'''', N''''FN'''') IS NOT NULL
+	DROP FUNCTION [test].[fail];'';
+
+EXEC sys.sp_executesql N''CREATE OR ALTER PROC [test].[fail]
+	@message nvarchar(1000) = NULL
 AS
 BEGIN
 	SET NOCOUNT ON;
-	EXEC test.throw @message = N''''Unit-test fail: <<No error>>'''', @error_number = 70001;
+	DECLARE @failure nvarchar(1030) = CONCAT(N''''Unit-test fail: <<No error>>'''',
+		CASE WHEN DATALENGTH(@message) > 0 THEN N'''': '''' ELSE N'''''''' END, @message);
+	EXEC test.throw @message = @failure, @error_number = 70001;
 END;'';
 
 EXEC sys.sp_executesql N''CREATE OR ALTER PROC [test].[assert_equals]
@@ -645,9 +651,14 @@ BEGIN
 		SET @failure = CONCAT(LEFT(@message COLLATE Latin1_General_100_CI_AS_KS_WS_SC_UTF8, 200),
 			N'''': error message LIKE pattern must not exceed 8000 bytes.'''');
 	ELSE IF @actual_number IS NULL OR (@actual_number = 70001 AND @actual_state = 1
-		AND CONVERT(varbinary(max), @actual_message)
-			= CONVERT(varbinary(max), N''''Unit-test fail: <<No error>>''''))
-		SET @failure = CONCAT(@message, N''''. Expected a caught error; none was caught.'''');
+		AND (CONVERT(varbinary(max), @actual_message)
+			= CONVERT(varbinary(max), N''''Unit-test fail: <<No error>>'''')
+			OR SUBSTRING(CONVERT(varbinary(max), @actual_message), 1,
+				DATALENGTH(N''''Unit-test fail: <<No error>>: ''''))
+				= CONVERT(varbinary(max), N''''Unit-test fail: <<No error>>: '''')))
+		SET @failure = CONCAT(@message, N''''. Expected a caught error; none was caught.'''',
+			CASE WHEN DATALENGTH(@actual_message) > DATALENGTH(N''''Unit-test fail: <<No error>>'''')
+				THEN CONCAT(N'''' '''', @actual_message) ELSE N'''''''' END);
 	ELSE IF (@expected_number IS NOT NULL AND @actual_number IS DISTINCT FROM @expected_number)
 		OR (@expected_message_pattern IS NOT NULL
 			AND (@actual_message IS NULL OR @actual_message NOT LIKE @expected_message_pattern))
@@ -2582,7 +2593,7 @@ having count(*) > 0
 
 -- Assert
 if @message is not null
-	set @assertion_result = test.fail(@message)'';
+	set @assertion_result = test._fail(@message)'';
 
 EXEC sys.sp_executesql N''CREATE OR ALTER PROC [tests].[test.throw]
 AS
@@ -2609,7 +2620,7 @@ EXEC test.assert_null N''''NULL error message stays NULL'''', @bytes;
 -- Act
 BEGIN TRY
 	EXEC test.throw @message = N''''Test exception!'''', @proc_id = @proc_id;
-	EXEC test.fail_no_error;
+	EXEC test.fail;
 END TRY
 BEGIN CATCH
 	-- Assert
@@ -2623,7 +2634,7 @@ END CATCH;
 -- Act
 BEGIN TRY
 	SET @result = test.throw_error(N''''basic raw error'''');
-	EXEC test.fail_no_error;
+	EXEC test.fail;
 END TRY
 BEGIN CATCH
 	-- Assert
@@ -2636,8 +2647,8 @@ END CATCH;
 
 -- Act
 BEGIN TRY
-	SET @result = test.fail(N''''basic explicit failure'''');
-	EXEC test.fail_no_error;
+	SET @result = test._fail(N''''basic explicit failure'''');
+	EXEC test.fail;
 END TRY
 BEGIN CATCH
 	-- Assert
@@ -2651,7 +2662,7 @@ END CATCH;
 
 -- Act
 BEGIN TRY
-	EXEC test.fail_no_error;
+	EXEC test.fail;
 	THROW 51091, ''''The no-error sentinel did not throw.'''', 1;
 END TRY
 BEGIN CATCH
@@ -2810,7 +2821,7 @@ IF test.is_equals(N''''value'''', N''''value'''') IS DISTINCT FROM 1
 -- Act
 BEGIN TRY
 	EXEC test.assert_equals N''''basic equality mismatch'''', N''''left'''', N''''right'''';
-	EXEC test.fail_no_error;
+	EXEC test.fail;
 END TRY
 BEGIN CATCH
 	-- Assert
@@ -2826,7 +2837,7 @@ BEGIN TRY
 
 	-- Act
 	EXEC test.assert_equals N''''basic exact float mismatch'''', @expected, @actual;
-	EXEC test.fail_no_error;
+	EXEC test.fail;
 END TRY
 BEGIN CATCH
 	-- Assert
@@ -2859,7 +2870,7 @@ IF test.is_not_null(NULL) IS DISTINCT FROM 0
 -- Act
 BEGIN TRY
 	EXEC test.assert_not_null N''''basic NULL rejection'''', NULL;
-	EXEC test.fail_no_error;
+	EXEC test.fail;
 END TRY
 BEGIN CATCH
 	-- Assert
@@ -2904,7 +2915,7 @@ IF test.is_null(NULL) IS DISTINCT FROM 1
 -- Act
 BEGIN TRY
 	EXEC test.assert_null N''''basic non-NULL rejection'''', 0x;
-	EXEC test.fail_no_error;
+	EXEC test.fail;
 END TRY
 BEGIN CATCH
 	-- Assert
@@ -2919,7 +2930,7 @@ BEGIN TRY
 
 	-- Act
 	EXEC test.assert_null N''''COUNT of an empty set is zero'''', @bytes;
-	EXEC test.fail_no_error;
+	EXEC test.fail;
 END TRY
 BEGIN CATCH
 	-- Assert
@@ -3052,7 +3063,7 @@ IF @actual IS DISTINCT FROM 0
 -- Act
 BEGIN TRY
 	EXEC test.assert_equals N''''Tiny decimal regression.'''', N''''0'''', N''''0.000000000000000000001'''';
-	EXEC test.fail_no_error;
+	EXEC test.fail;
 END TRY
 BEGIN CATCH
 	-- Assert
@@ -3264,7 +3275,7 @@ IF test.is_float_equal(1E308, -7E307, 1.79E308) IS DISTINCT FROM 1
 -- Act
 BEGIN TRY
 	EXEC test.assert_float_equals N''''Outside tolerance'''', 1, 1.25, 0.125;
-	EXEC test.fail_no_error;
+	EXEC test.fail;
 END TRY
 BEGIN CATCH
 	-- Assert
@@ -3278,7 +3289,7 @@ END CATCH;
 -- Act
 BEGIN TRY
 	EXEC test.assert_float_equals N''''Unequal, zero tolerance'''', 1, 1.125, 0;
-	EXEC test.fail_no_error;
+	EXEC test.fail;
 END TRY
 BEGIN CATCH
 	-- Assert
@@ -3292,7 +3303,7 @@ END CATCH;
 -- Act
 BEGIN TRY
 	EXEC test.assert_float_equals N''''NULL expected'''', NULL, 1, 0.125;
-	EXEC test.fail_no_error;
+	EXEC test.fail;
 END TRY
 BEGIN CATCH
 	-- Assert
@@ -3306,7 +3317,7 @@ END CATCH;
 -- Act
 BEGIN TRY
 	EXEC test.assert_float_equals N''''NULL actual'''', 1, NULL, 0.125;
-	EXEC test.fail_no_error;
+	EXEC test.fail;
 END TRY
 BEGIN CATCH
 	-- Assert
@@ -3320,7 +3331,7 @@ END CATCH;
 -- Act
 BEGIN TRY
 	EXEC test.assert_float_equals N''''Negative tolerance'''', 1, 1, -1;
-	EXEC test.fail_no_error;
+	EXEC test.fail;
 END TRY
 BEGIN CATCH
 	-- Assert
@@ -3334,7 +3345,7 @@ END CATCH;
 -- Act
 BEGIN TRY
 	EXEC test.assert_float_equals N''''NULL tolerance'''', 1, 1, NULL;
-	EXEC test.fail_no_error;
+	EXEC test.fail;
 END TRY
 BEGIN CATCH
 	-- Assert
@@ -3348,7 +3359,7 @@ END CATCH;
 -- Act
 BEGIN TRY
 	EXEC test.assert_float_equals N''''NULL pair, invalid tolerance'''', NULL, NULL, -1;
-	EXEC test.fail_no_error;
+	EXEC test.fail;
 END TRY
 BEGIN CATCH
 	-- Assert
@@ -3362,7 +3373,7 @@ END CATCH;
 -- Act
 BEGIN TRY
 	EXEC test.assert_float_equals N''''Opposite signs outside tolerance'''', 1, -1, 1.5;
-	EXEC test.fail_no_error;
+	EXEC test.fail;
 END TRY
 BEGIN CATCH
 	-- Assert
@@ -3376,7 +3387,7 @@ END CATCH;
 -- Act
 BEGIN TRY
 	EXEC test.assert_float_equals N''''Opposite signs near zero'''', 1, -1E-300, 1;
-	EXEC test.fail_no_error;
+	EXEC test.fail;
 END TRY
 BEGIN CATCH
 	-- Assert
@@ -3390,7 +3401,7 @@ END CATCH;
 -- Act
 BEGIN TRY
 	EXEC test.assert_float_equals N''''Opposite signs near zero reversed'''', -1E-300, 1, 1;
-	EXEC test.fail_no_error;
+	EXEC test.fail;
 END TRY
 BEGIN CATCH
 	-- Assert
@@ -3404,7 +3415,7 @@ END CATCH;
 -- Act
 BEGIN TRY
 	EXEC test.assert_float_equals N''''Difference would overflow'''', 1E308, -1E308, 1.79E308;
-	EXEC test.fail_no_error;
+	EXEC test.fail;
 END TRY
 BEGIN CATCH
 	-- Assert
@@ -3418,7 +3429,7 @@ END CATCH;
 -- Act
 BEGIN TRY
 	EXEC test.assert_float_equals N''''Large same-sign values outside tolerance'''', 1.7E308, 1E308, 1E307;
-	EXEC test.fail_no_error;
+	EXEC test.fail;
 END TRY
 BEGIN CATCH
 	-- Assert
@@ -3432,7 +3443,7 @@ END CATCH;
 -- Act
 BEGIN TRY
 	EXEC test.assert_float_equals N''''Tiny unequal values'''', 1E-300, 2E-300, 0;
-	EXEC test.fail_no_error;
+	EXEC test.fail;
 END TRY
 BEGIN CATCH
 	-- Assert
@@ -3477,7 +3488,7 @@ SET @actual_query = N''''SELECT CAST(NULL AS varchar(20)) AS name, CAST(1 AS int
 -- Assert
 BEGIN TRY
 	EXEC test.assert_query_schemas_equal N''''Column order must differ'''', @expected_query, @actual_query;
-	EXEC test.fail_no_error;
+	EXEC test.fail;
 END TRY
 BEGIN CATCH
 	EXEC test.assert_error N''''Column order mismatch fails'''', 70001, N''''%schema%'''';
@@ -3492,7 +3503,7 @@ SET @actual_query = N''''SELECT CAST(1 AS bigint) AS id;'''';
 -- Assert
 BEGIN TRY
 	EXEC test.assert_schema_signature N''''Column type must differ'''', @expected_schema_signature, @actual_query;
-	EXEC test.fail_no_error;
+	EXEC test.fail;
 END TRY
 BEGIN CATCH
 	EXEC test.assert_error N''''Column type mismatch fails'''', 70001, N''''%schema%'''';
@@ -3507,7 +3518,7 @@ SET @actual_query = N''''SELECT CAST(1 AS int) AS id;'''';
 -- Assert
 BEGIN TRY
 	EXEC test.assert_schema_signature N''''Column name case must differ'''', @expected_schema_signature, @actual_query;
-	EXEC test.fail_no_error;
+	EXEC test.fail;
 END TRY
 BEGIN CATCH
 	EXEC test.assert_error N''''Case-sensitive column names fail'''', 70001, N''''%schema%'''';
@@ -3787,7 +3798,7 @@ END CATCH;
 
 -- Act
 BEGIN TRY
-	EXEC test.fail_no_error;
+	EXEC test.fail;
 	THROW 51091, ''''The no-error sentinel did not throw.'''', 1;
 END TRY
 BEGIN CATCH
@@ -3897,8 +3908,8 @@ BEGIN
 	-- Act
 	BEGIN TRY
 		IF @i = 0 SET @result = test.throw_error(N''''''''fc raw error'''''''');
-		ELSE IF @i = 1 SET @result = test.fail(N''''''''fc explicit fail'''''''');
-		ELSE EXEC test.fail_no_error;
+		ELSE IF @i = 1 SET @result = test._fail(N''''''''fc explicit fail'''''''');
+		ELSE EXEC test.fail;
 	END TRY
 	BEGIN CATCH
 		-- Assert
@@ -3935,10 +3946,11 @@ BEGIN
 END;'''');'';
 
 EXEC sys.sp_executesql N''IF OBJECT_ID(N''''[tests].[test.error@fc_no_error]'''', N''''P'''') IS NOT NULL
+	OR OBJECT_ID(N''''[tests].[test.fail@fc_no_error]'''', N''''P'''') IS NOT NULL
 	OR OBJECT_ID(N''''[tests].[test.fail_no_error@fc_no_error]'''', N''''P'''') IS NOT NULL
-	EXEC(N''''CREATE OR ALTER   PROC [tests].[test.fail_no_error@fc_no_error]
+	EXEC(N''''CREATE OR ALTER   PROC [tests].[test.fail@fc_no_error]
 AS
-PRINT N''''''''Call fail_no_error after an expected error is missing.'''''''';
+PRINT N''''''''Call test.fail after an expected error is missing.'''''''';
 PRINT N''''''''Expect: its no-error marker is raised and caught.'''''''';
 
 DECLARE @caught bit;
@@ -3948,14 +3960,14 @@ SET @caught = 0;
 
 -- Act
 BEGIN TRY
-	EXEC test.fail_no_error;
+	EXEC test.fail;
 END TRY
 BEGIN CATCH
 	-- Assert
 	IF ERROR_NUMBER() = 70001 AND ERROR_MESSAGE() LIKE N''''''''Unit-test fail: <<No error>>%'''''''' SET @caught = 1;
 END CATCH;
 
-IF @caught = 0 THROW 51091, ''''''''fail_no_error did not raise its no-error marker.'''''''', 1;'''');'';
+IF @caught = 0 THROW 51091, ''''''''test.fail did not raise its no-error marker.'''''''', 1;'''');'';
 
 EXEC sys.sp_executesql N''IF OBJECT_ID(N''''[tests].[test.assert_error_like@fc_patterns]'''', N''''P'''') IS NOT NULL
 	OR OBJECT_ID(N''''[tests].[test.assert_error@fc_patterns]'''', N''''P'''') IS NOT NULL
@@ -3983,7 +3995,7 @@ END CATCH;
 
 -- Act
 BEGIN TRY
-	EXEC test.fail_no_error;
+	EXEC test.fail;
 END TRY
 BEGIN CATCH
 	BEGIN TRY
@@ -4070,7 +4082,7 @@ SET @caught = 0;
 
 -- Act
 BEGIN TRY
-	EXEC test.fail_no_error;
+	EXEC test.fail;
 END TRY
 BEGIN CATCH
 	BEGIN TRY
@@ -4105,11 +4117,13 @@ BEGIN
 	SET @i += 1;
 END;'''');'';
 
-EXEC sys.sp_executesql N''IF OBJECT_ID(N''''[tests].[test.fail_no_error@fc_no_error]'''', N''''P'''') IS NOT NULL
+EXEC sys.sp_executesql N''IF OBJECT_ID(N''''[tests].[test.fail@fc_no_error]'''', N''''P'''') IS NOT NULL
 	DROP PROCEDURE IF EXISTS [tests].[test.error@fc_no_error];
-IF OBJECT_ID(N''''[test].[fail_no_error]'''', N''''P'''') IS NOT NULL
+IF OBJECT_ID(N''''[test].[fail]'''', N''''P'''') IS NOT NULL
 	AND OBJECT_ID(N''''[test].[error]'''', N''''FN'''') IS NOT NULL
-	DROP FUNCTION [test].[error];'';
+	DROP FUNCTION [test].[error];
+IF OBJECT_ID(N''''[test].[fail]'''', N''''P'''') IS NOT NULL
+	DROP PROCEDURE IF EXISTS [test].[fail_no_error];'';
 
 EXEC sys.sp_executesql N''-- Retire renamed framework APIs after their replacements and owned callers exist.
 IF OBJECT_ID(N''''[tests].[test.assert_resultset_equals]'''', N''''P'''') IS NOT NULL
@@ -4276,10 +4290,11 @@ END CATCH;
 
 IF @caught = 0 THROW 51091, ''''''''assert_null accepted an empty non-NULL value.'''''''', 1;'''');'';
 
-EXEC sys.sp_executesql N''IF OBJECT_ID(N''''[tests].[test.fail@fc_failure]'''', N''''P'''') IS NOT NULL
-	EXEC(N''''CREATE OR ALTER   PROC [tests].[test.fail@fc_failure]
+EXEC sys.sp_executesql N''IF OBJECT_ID(N''''[tests].[test._fail@fc_failure]'''', N''''P'''') IS NOT NULL
+	OR OBJECT_ID(N''''[tests].[test.fail@fc_failure]'''', N''''P'''') IS NOT NULL
+	EXEC(N''''CREATE OR ALTER   PROC [tests].[test._fail@fc_failure]
 AS
-PRINT N''''''''Call fail() with a numeric message and with NULL.'''''''';
+PRINT N''''''''Call test._fail() with a numeric message and with NULL.'''''''';
 PRINT N''''''''Expect: both calls throw; both exceptions are caught.'''''''';
 
 DECLARE @result int, @caught bit;
@@ -4289,28 +4304,28 @@ SET @caught = 0;
 
 -- Act
 BEGIN TRY
-	SET @result = test.fail(N''''''''123'''''''');
+	SET @result = test._fail(N''''''''123'''''''');
 END TRY
 BEGIN CATCH
 	-- Assert
 	IF ERROR_NUMBER() = 245 AND CHARINDEX(N''''''''Unit-test fail: 123'''''''', ERROR_MESSAGE()) > 0 SET @caught = 1;
 END CATCH;
 
-IF @caught = 0 THROW 51091, ''''''''fail did not reject a numeric-only message.'''''''', 1;
+IF @caught = 0 THROW 51091, ''''''''test._fail did not reject a numeric-only message.'''''''', 1;
 
 -- Arrange
 SET @caught = 0;
 
 -- Act
 BEGIN TRY
-	SET @result = test.fail(NULL);
+	SET @result = test._fail(NULL);
 END TRY
 BEGIN CATCH
 	-- Assert
 	IF ERROR_NUMBER() = 245 AND CHARINDEX(N''''''''Unit-test fail:'''''''', ERROR_MESSAGE()) > 0 SET @caught = 1;
 END CATCH;
 
-IF @caught = 0 THROW 51091, ''''''''fail(NULL) did not raise a failure.'''''''', 1;'''');'';
+IF @caught = 0 THROW 51091, ''''''''test._fail(NULL) did not raise a failure.'''''''', 1;'''');'';
 
 EXEC sys.sp_executesql N''IF OBJECT_ID(N''''[tests].[test.log@fc_logging]'''', N''''P'''') IS NOT NULL
 	EXEC(N''''CREATE OR ALTER   PROC [tests].[test.log@fc_logging]
@@ -4434,10 +4449,14 @@ EXEC sys.sp_executesql N''IF @@TRANCOUNT = 0
 BEGIN
 	DECLARE @legacy nvarchar(128), @replacement_id int, @replacement nvarchar(517),
 		@schema nvarchar(128), @sql nvarchar(max), @rename_no int = 1;
-	WHILE @rename_no <= 2
+	WHILE @rename_no <= 4
 	BEGIN
-		SELECT @legacy = CASE @rename_no WHEN 1 THEN N''''test.assert_schema_equals'''' ELSE N''''test.set_scope@fc_context'''' END,
+		SELECT @legacy = CASE @rename_no WHEN 1 THEN N''''test.assert_schema_equals''''
+			WHEN 2 THEN N''''test.set_scope@fc_context'''' WHEN 3 THEN N''''test.fail@fc_failure''''
+			ELSE N''''test.fail_no_error@fc_no_error'''' END,
 			@replacement_id = CASE @rename_no WHEN 1 THEN OBJECT_ID(N''''[tests].[test.assert_query_schemas_equal]'''', N''''P'''')
+				WHEN 3 THEN OBJECT_ID(N''''[tests].[test._fail@fc_failure]'''', N''''P'''')
+				WHEN 4 THEN OBJECT_ID(N''''[tests].[test.fail@fc_no_error]'''', N''''P'''')
 				ELSE OBJECT_ID(N''''[tests].[test.set_registration_scope@fc_context]'''', N''''P'''') END;
 		IF @replacement_id IS NOT NULL
 		BEGIN
@@ -4915,8 +4934,8 @@ FROM (VALUES
 	, (N''''[test].[test_vectors]'''',''''U'''')
 	, (N''''[test].[throw_error]'''',''''FN'''')
 	, (N''''[test].[assert_error]'''',''''P'''')
-	, (N''''[test].[fail_no_error]'''',''''P'''')
-	, (N''''[test].[fail]'''',''''FN'''')
+	, (N''''[test].[fail]'''',''''P'''')
+	, (N''''[test].[_fail]'''',''''FN'''')
 	, (N''''[test].[is_json_equal]'''',''''FN'''')
 	, (N''''[test].[format_message]'''',''''FN'''')
 	, (N''''[test].[assert_not_null]'''',''''P'''')

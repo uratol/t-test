@@ -146,7 +146,7 @@ arbitrary-precision decimal comparisons.
 **Contract:** two different nonnumeric strings must produce integer-conversion error
 245. Parameterizing both the input and expected error keeps exception cases explicit.
 
-- `test.assert_error` checks the native error number inside CATCH; `test.fail_no_error`
+- `test.assert_error` checks the native error number inside CATCH; `test.fail`
   makes an unexpectedly successful conversion fail rather than silently pass.
 - `test.clear_registrations @test_name` clears this procedure's registrations, `test.vector`
   supplies each invalid input and error number, and `test.run` executes both cases.
@@ -166,7 +166,7 @@ BEGIN
     -- Act
     BEGIN TRY
         SET @actual = CAST(@input AS int);
-        EXEC test.fail_no_error;
+        EXEC test.fail;
     END TRY
     BEGIN CATCH
         -- Assert

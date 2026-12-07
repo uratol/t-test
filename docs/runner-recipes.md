@@ -333,7 +333,7 @@ SET @procedure_owned = 1;
             @before_each_sql = N'INSERT runner_fixture.Cases VALUES (''ready''); THROW 51091, ''Deliberate partial setup failure'', 1;',
             @after_each_sql = N'DELETE FROM runner_fixture.Cases;',
             @after_all_sql = N'EXEC test.assert_empty_table N''Failed setup was cleaned'', N''runner_fixture.Cases'';';
-        EXEC test.fail_no_error;
+        EXEC test.fail;
     END TRY
     BEGIN CATCH
         EXEC test.assert_error N'Partial setup must fail with its original error',

@@ -71,7 +71,7 @@ BEGIN TRY
 	SET NOCOUNT ON;
 	INSERT #vt_exec VALUES (@number, @text, @mode);
 	IF @mode = N''fail'' BEGIN
-		DECLARE @failure int = test.fail(N''vt assertion failure'');
+		DECLARE @failure int = test._fail(N''vt assertion failure'');
 	END;
 	IF @mode = N''error'' THROW 51071, ''vt unexpected error'', 1;
 	IF @mode = N''rollback'' BEGIN

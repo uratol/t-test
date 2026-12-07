@@ -14,7 +14,7 @@ INSERT #fc_run VALUES (0, NULL, 33, 41);
 IF @@TRANCOUNT > 0
 	THROW 51090, 'Run the coverage script outside a transaction.', 1;
 IF OBJECT_ID(N'test.run', N'P') IS NULL OR OBJECT_ID(N'test.is_equal', N'FN') IS NULL
-	OR OBJECT_ID(N'test.fail_no_error', N'P') IS NULL
+	OR OBJECT_ID(N'test.fail', N'P') IS NULL
 	OR OBJECT_ID(N'test.assert_error', N'P') IS NULL
 	OR OBJECT_ID(N'test.set_registration_scope', N'P') IS NULL
 	OR OBJECT_ID(N'test.vector', N'P') IS NULL
@@ -76,8 +76,8 @@ DECLARE @positive_names nvarchar(max) = N'[
     "[tests].[test.throw_error@fc_error_helpers]",
     "[tests].[test.assert_null@fc_null]",
     "[tests].[test.assert_not_null@fc_not_null]",
-    "[tests].[test.fail@fc_failure]",
-    "[tests].[test.fail_no_error@fc_no_error]",
+    "[tests].[test._fail@fc_failure]",
+    "[tests].[test.fail@fc_no_error]",
     "[tests].[test.assert_error@fc_patterns]",
     "[tests].[test.assert_error@fc_error_assertions]",
     "[tests].[test.format_message@fc_parameters]",
@@ -213,7 +213,7 @@ IF @mode = ''fail'' EXEC test.assert_equals N''fc intentional assertion failure'
 IF @mode = ''long_fail''
 BEGIN
 	DECLARE @long_message nvarchar(max) = REPLICATE(CAST(N''x'' AS nvarchar(max)), 3000);
-	SET @result = test.fail(@long_message);
+	SET @result = test._fail(@long_message);
 END;
 IF @mode = ''number'' OR @mode = ''pattern''
 BEGIN

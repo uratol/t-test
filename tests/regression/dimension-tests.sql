@@ -59,7 +59,7 @@ BEGIN TRY
 	SET NOCOUNT ON;
 	INSERT #dt_seen VALUES (@number, @text, @who);
 	IF @mode = N''fail'' BEGIN
-		DECLARE @failure int = test.fail(N''dt assertion failure'');
+		DECLARE @failure int = test._fail(N''dt assertion failure'');
 	END;
 	IF @mode = N''error'' THROW 51071, ''dt unexpected error'', 1;
 	IF @mode = N''rollback'' BEGIN TRAN;
