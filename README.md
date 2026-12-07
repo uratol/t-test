@@ -31,17 +31,35 @@ with Windows authentication, replace the connection placeholders:
 sqlcmd -S '<server>' -d '<test_database>' -E -b -i .\install.sql
 ```
 
-In the Fabric SQL query editor, run the entire script, including `GO` batch
-separators. Installation needs permission to create schemas, tables, views,
-functions and procedures. Run outside a transaction and stop on errors: the script
-is not atomic, and clients can continue to later batches after a failure.
+In the Fabric SQL query editor, run the entire script as supplied. Installation
+uses one guarded server batch with nested compilation batches; do not split it.
+It needs permission to create schemas, tables, views, functions and procedures.
+Run outside a transaction, with SQL Server implicit transactions OFF, and stop on
+errors. Rejected preflight leaves caller state unchanged, but accepted deployment
+is not atomic: a later failure can leave partially updated objects.
+Serialize install/uninstall operations for a database; concurrent deployment or
+registration edits during deployment are not supported. Interrupted verification
+wrappers are recovered on the next install or uninstall. Their exact
+`replicate@install_<32hex>` names plus the installer ownership marker are reserved;
+unmarked user lookalikes are not removed.
 
 Installation creates `test` for framework APIs and `tests` for your test procedures.
-It runs **17 basic procedures / 25 default cases**, including four POWER vectors
+On SQL Server it runs **17 basic procedures / 25 default cases**, including four POWER vectors
 and six REPLICATE combinations. Existing user tests and saved registrations are
-preserved, not executed by installation; saved vectors can change the case count.
+preserved. Installation runs only shipped basic procedures; saved vectors for those
+procedures can change the case count.
+Warehouse skips the native-only resultset and spatial/data-types tests and runs
+15 procedures / 23 default cases. Shared discovery/catalog checks use JSON_OBJECT
+and STRING_AGG, not nested FOR JSON. REPLICATE domains belong to a temporary
+verification wrapper; saved domains and their extra metadata are never deleted.
 
-`install.sql` is the authoritative framework source. There is no SSDT project or
+`install.sql` is the authoritative framework source.
+Native installation probes JSON_OBJECT/OPENJSON before changing definitions
+(normally compatibility 130+). Installed optional STDEV suites also require
+GENERATE_SERIES (normally compatibility 160+); their installer checks it before DDL.
+Native uninstall, like installation/execution, requires IMPLICIT_TRANSACTIONS OFF.
+
+There is no SSDT project or
 DACPAC build. On upgrades, rerun installed optional-package installers when API
 names change. Keep package definitions aligned with the root installer's
 compatibility refreshes.

@@ -53,8 +53,10 @@ Run the complete `install.sql` in an empty, disposable test database. Email uses
 SQL Server 2025 (17.x), compatibility level 170+, or
 [Fabric Warehouse regex support (preview)](https://learn.microsoft.com/en-us/fabric/data-warehouse/regular-expressions).
 SQL Server 2022 does not have this function; the framework and uniqueness recipe
-still support it. Run the blocks in order on a regex-capable engine, including `GO`
-client batch separators.
+still support it. For a disposable end-to-end run use
+[run-domain-demo.sql](../tests/samples/domain/run-domain-demo.sql), which keeps its
+guard, nested rule compilation, execution and owned cleanup in one server batch.
+Do not concatenate these independently adaptable recipe blocks into a demo runner.
 
 **The setup, invalid-data demonstration, and cleanup are for the disposable demo
 only.** For an existing production table, skip those sections and adapt only the
@@ -65,26 +67,14 @@ The fixture uses common `varchar` table DDL, without distribution directives,
 identity columns or enforced uniqueness. On SQL Server, restore `SET ROWCOUNT 0`
 in the calling batch if changed; do not issue it on Fabric.
 
-- `OBJECT_ID` and `THROW` stop this demo from reusing an existing table or test name.
-- The three synthetic rows satisfy both rules; neither test modifies these rows.
+- This read-only VALUES query shows the three synthetic inputs used by the guarded demo.
+- Both rules pass on these rows; the demo runner alone owns their table and cleanup.
 
 ```sql
-IF OBJECT_ID(N'dbo.DimCustomer') IS NOT NULL
-    OR OBJECT_ID(N'[tests].[dbo.DimCustomer@email_is_valid]') IS NOT NULL
-    OR OBJECT_ID(N'[tests].[dbo.DimCustomer@name_is_unique]') IS NOT NULL
-    THROW 51090, 'Use an empty disposable database for the DimCustomer demo.', 1;
-
-CREATE TABLE dbo.DimCustomer (
-    CustomerID int NOT NULL,
-    CustomerName varchar(100) NULL,
-    Email varchar(254) NULL
-);
-
-INSERT dbo.DimCustomer (CustomerID, CustomerName, Email)
-VALUES (1, 'Customer A', 'customer.a@example.com'),
+SELECT CustomerID, CustomerName, Email
+FROM (VALUES (1, 'Customer A', 'customer.a@example.com'),
        (2, 'Customer B', 'customer.b@example.com'),
-       (3, 'Customer C', 'customer.c@example.com');
-GO
+       (3, 'Customer C', 'customer.c@example.com')) demo(CustomerID, CustomerName, Email);
 ```
 
 ## Recipe 1: email format
@@ -282,15 +272,7 @@ Native checks do not establish actual Fabric Warehouse execution.
 
 ## Clean up the demo
 
-Skip this section for an existing application table. Drop only objects created
-for this disposable example, with test procedures removed before their table.
-
-- `DROP PROCEDURE IF EXISTS` removes the two demo rules from discovery.
-- No `test.clear_registrations` call is needed: these static tests registered
-  no vectors or domains, and no framework object or shared registration is reset.
-
-```sql
-DROP PROCEDURE IF EXISTS [tests].[dbo.DimCustomer@email_is_valid];
-DROP PROCEDURE IF EXISTS [tests].[dbo.DimCustomer@name_is_unique];
-DROP TABLE IF EXISTS dbo.DimCustomer;
-```
+The guarded [demo runner](../tests/samples/domain/run-domain-demo.sql) removes only
+objects it successfully created, on success or failure. It never drops a table
+after rejecting a collision. Existing application tables have no demo cleanup:
+adapt only the read-only rule definitions and targeted calls.

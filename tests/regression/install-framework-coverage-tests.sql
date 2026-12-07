@@ -929,15 +929,28 @@ EXEC sys.sp_set_session_context @key = N''ttest:vectors:scope'', @value = @previ
 GO
 IF EXISTS (SELECT 1 FROM #fc_run WHERE ready = 1)
 BEGIN
-	IF OBJECT_ID(N'test.test_vectors', N'U') IS NOT NULL
-		EXEC(N'UPDATE test.test_vectors
-			SET procedure_name = ''[tests].[test.set_registration_scope@fc_context]''
-			WHERE procedure_name = ''[tests].[test.set_scope@fc_context]'';');
-	IF OBJECT_ID(N'test.test_dimension_values', N'U') IS NOT NULL
-		EXEC(N'UPDATE test.test_dimension_values
-			SET procedure_name = ''[tests].[test.set_registration_scope@fc_context]''
-			WHERE procedure_name = ''[tests].[test.set_scope@fc_context]'';');
-	DROP PROCEDURE IF EXISTS [tests].[test.set_scope@fc_context];
+	DECLARE @replacement_id int = OBJECT_ID(N'[tests].[test.set_registration_scope@fc_context]', N'P'),
+		@replacement nvarchar(517), @schema nvarchar(128), @sql nvarchar(max);
+	IF @replacement_id IS NOT NULL
+	BEGIN
+		SELECT @schema = OBJECT_SCHEMA_NAME(@replacement_id),
+			@replacement = QUOTENAME(OBJECT_SCHEMA_NAME(@replacement_id)) + N'.' + QUOTENAME(OBJECT_NAME(@replacement_id));
+		SET @sql = N'UPDATE test.test_vectors SET procedure_name = @replacement
+			WHERE PARSENAME(CONVERT(nvarchar(max), procedure_name), 1) COLLATE DATABASE_DEFAULT = N''test.set_scope@fc_context''
+				AND PARSENAME(CONVERT(nvarchar(max), procedure_name), 2) COLLATE DATABASE_DEFAULT = @schema
+				AND PARSENAME(CONVERT(nvarchar(max), procedure_name), 3) IS NULL
+				AND PARSENAME(CONVERT(nvarchar(max), procedure_name), 4) IS NULL;';
+		IF OBJECT_ID(N'test.test_vectors', N'U') IS NOT NULL
+			EXEC sys.sp_executesql @sql, N'@replacement nvarchar(517), @schema nvarchar(128)',
+				@replacement = @replacement, @schema = @schema;
+		IF OBJECT_ID(N'test.test_dimension_values', N'U') IS NOT NULL
+		BEGIN
+			SET @sql = REPLACE(@sql, N'test.test_vectors', N'test.test_dimension_values');
+			EXEC sys.sp_executesql @sql, N'@replacement nvarchar(517), @schema nvarchar(128)',
+				@replacement = @replacement, @schema = @schema;
+		END;
+		DROP PROCEDURE IF EXISTS [tests].[test.set_scope@fc_context];
+	END;
 END;
 GO
 IF EXISTS (SELECT 1 FROM #fc_run WHERE ready = 1)
@@ -1082,6 +1095,8 @@ BEGIN TRY
         SELECT @procedure_name = procedure_name, @parameters = parameters
         FROM OPENJSON(@required_vectors, CONCAT('$[', @vector_index, ']'))
         WITH (procedure_name nvarchar(512), parameters nvarchar(max));
+        SET @procedure_name = (SELECT test_proc_full_name FROM test.test_procedures
+            WHERE test_proc_id = OBJECT_ID(@procedure_name, N'P'));
         IF NOT EXISTS (
             SELECT 1 FROM [test].[test_vectors]
             WHERE CONVERT(nvarchar(max), procedure_name) COLLATE Latin1_General_100_BIN2

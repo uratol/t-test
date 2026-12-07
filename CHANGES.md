@@ -2,6 +2,27 @@
 
 This describes the JSON, error-helper and runner changes in `install.sql`.
 It separates compatibility changes from bug fixes.
+
+## Platform and deployment hardening
+
+- Comment-aware query delimiter handling preserves literals, quoted identifiers and
+  nested comments. Six focused controls raise native assertion coverage to 184 cases.
+- Optional STDEV preflight recognizes only the shipped 27 names, not unrelated tests.
+  Setup logs no longer report stale runner row counts as hook counts.
+- Logger validation disables pooling so the owned width-database release check can
+  disconnect and complete; Warehouse pass criteria explicitly distinguish 31/39
+  from native 33/41.
+
+- Native installation probes JSON/optional GENERATE_SERIES prerequisites before DDL;
+  uninstall rejects implicit transactions without altering caller state.
+- Installer verification selects global registrations per run without redirecting
+  the caller's session scope, including after real timeout attention.
+- Warehouse skips native-only data-types/resultset basics (15 procedures / 23 cases).
+  Catalog checks use JSON_OBJECT/STRING_AGG; SELECT-star data checks compare owned
+  persistent views. No Warehouse execution is claimed.
+- Resultset equality documents serialized JSON identity rather than SQL projection
+  metadata. Numeric JSON spellings now compare exact bytes, including exponent case.
+  Three focused controls bring the native assertion suite to 178 cases.
 Current deployment has nine scalar functions, twenty-five framework procedures, two
 discovery views and
 seventeen basic test procedures. Basic verification expects 25 cases with default
@@ -62,6 +83,98 @@ those Markdown examples and reject always-passing or unexpected-error validators
 email regex execution still needs SQL Server 2025/170+ or a Fabric endpoint.
 Preflight documentation distinguishes guards before hooks from invalid/duplicate
 static names handled during execution.
+
+## Extreme review: literal logger placeholders
+
+`test.log` now preserves `%1` through `%4` when neither replacement argument is
+supplied. It keeps omission state separate from assigned replacement text instead
+of printing `!unassigned`, including inside static assertion-failure diagnostics.
+Explicit NULL and variant-over-string precedence are preserved.
+Native logger checks cover 25 exact-output cases, and runner checks verify that a
+failing LIKE pattern `%404%` survives the actual failure log unchanged.
+
+## Extreme review: exact identities and guarded deployment
+
+JSON comparison matches property keys by byte length and binary content, avoiding
+false matches for padded or trailing-NUL keys. Values retain their existing SQL
+collation/padding semantics. Logger and formatter markers also require exact
+identity, so padded or case-different explicit values are no longer discarded.
+
+Discovery searches and slices the same binary-collated name: only literal ASCII
+`.` and `@` delimiters count, including names containing supplementary characters
+or fullwidth punctuation. Root and framework-package registrations retain catalog
+spelling, including a pre-existing `[Tests]` schema, and repeated setup preserves
+saved dimension domains without duplicating default vectors.
+
+The root installer is one guarded server batch, rather than independently
+continuable `GO` batches. It rejects explicit and native implicit transactions
+before deployment; accepted nested batches normalize module SET options and
+restore caller settings. Deployment is still not atomic. Native runner rejection
+also preserves caller committability under XACT_ABORT ON. Schema-probe cleanup
+preserves the primary exception, and direct uninstall removes known legacy JSON
+normalization helpers as well as their shipped tests.
+
+At this stage, native regression coverage included 155 assertion cases, 21 exact logger controls,
+continued-client/caught lifecycle guards and mixed-case width-insensitive
+installation and package checks. These are SQL Server checks, not Fabric execution.
+
+## Extreme review: boundary and syntax hardening
+
+Result-set assertions compare JSON directly, so case-only output aliases cannot
+escape through scalar text equality. Empty captures normalize to `[]`; scalar
+comparison and collated value behavior are unchanged. Same-sign FLOAT comparisons
+check both equivalent tolerance boundaries to reject rounding-down false matches.
+
+Logger assignment state is distinct from formatter sentinels: explicitly supplied
+`[unassigned]` values print literally. Formatting and THROW escaping recognize
+only ASCII percent syntax, preserving fullwidth characters. Error LIKE filters
+over 8,000 bytes produce bounded assertion diagnostics, not native truncation errors.
+Query/signature/vector blank checks include SQL control and Unicode whitespace;
+valid quoted empty-string and NULL arguments still work. Only ASCII query
+semicolons are removed.
+
+Global upgrade migration resolves replacement catalog spelling and legacy SQL
+identifier semantics, recovering mixed-case and already-stranded vector/domain
+keys without changing values or duplicate counts. Native lifecycle checks now
+exercise both collations and public vector registration. Assertion coverage is
+169 cases; logger coverage is 25 exact-output controls. None proves Fabric execution.
+
+The next detailed review hardened nested raw JSON comparison to byte-exact text:
+dotted aliases such as `[x.id]` and `[x.ID]` are distinct at every depth. Top-level
+scalar string collation is unchanged; nested string case and property order remain
+part of raw JSON identity. Six focused controls raise the assertion suite to 175 cases.
+
+Testing review removes cross-GO fixture hazards from session/hook recipes and the
+SELECT-star runner. Owned cleanup, continue-on-error collision probes and exact
+uppercase assertions protect caller fixtures and reject no-op transformations.
+Registered localization checks require the intended source and fail if registration
+is omitted. Upgrade checks independently validate live migration and orphan recovery.
+Framework completeness requires 33 distinct procedures and 41 cases, reserves the
+missing-selector name, and native catalog checks include owned constraint rows.
+Standalone vector/dimension regressions reject extended registries before destructive
+snapshot/reset operations instead of dropping their extra metadata.
+
+Documentation/hardening review isolates installer REPLICATE verification in an
+owned wrapper, preserving saved domain metadata even on failure. Two-name migration
+uses scalar iteration, not a cursor/table variable. Shared basic catalog/discovery
+serialization uses JSON_OBJECT/STRING_AGG; Warehouse explicitly skips the native-only
+scalar-FOR-JSON data case rather than claiming it passed. Warehouse execution is unverified.
+
+Runner duplicate selection bookkeeping no longer scans accumulated case results;
+scalar result records append without reparsing the growing JSON array and remain
+safe across test-owned rollback. Resultset failures include bounded previews, tails
+and byte lengths for both sides. Variant omission markers ignore collation metadata.
+The guarded domain demo owns its entire lifecycle; standalone recipes remain
+read-only rule definitions. SELECT-star preflight requires the reset API and stops
+on reset errors. Vector docs specify EXEC literal syntax, not arbitrary expressions.
+Logger checks now cover 27 exact-output controls.
+
+Lifecycle review adds interrupted-verification recovery on the next install or
+uninstall. Only exact hexadecimal wrapper names bearing the ownership marker
+are reclaimed, with byte-exact registration cleanup; unmarked user lookalikes
+remain. Native timeout-attention regressions exercise both recovery paths with a
+test-only deterministic pause. Deployments/registration edits must be serialized
+per database; this is recovery, not concurrent deployment support.
 
 ## Safe registration reset and explicit lifecycle
 
@@ -189,7 +302,7 @@ previously omitted basic schema test: its positive group is now 33 procedures /
 `assertion-tests.sql` adds 62 native SQL Server contracts for result data, row
 ordering/multiplicity, NULL preservation, query validation/errors, schema
 signatures, all type-formatting branches and metadata-probe cleanup.
-`logger-tests.ps1` captures actual InfoMessage/PRINT payloads in 13 cases rather
+`logger-tests.ps1` captures actual InfoMessage/PRINT payloads in 17 cases rather
 than assuming success because the logger returned. AAA and independent comparisons
 ensure these tests do not validate an assertion with itself.
 

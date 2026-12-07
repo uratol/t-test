@@ -21,7 +21,7 @@ DECLARE @cases TABLE (
     id int IDENTITY(1,1), name nvarchar(100), api char(1),
     expected nvarchar(max), actual nvarchar(max),
     error_number int, error_pattern nvarchar(300),
-    message nvarchar(max), expected_diagnostic nvarchar(max)
+    message nvarchar(max), expected_diagnostic nvarchar(max), tolerance float
 );
 DECLARE @probes TABLE (object_id int);
 DECLARE @i int = 1, @count int, @name nvarchar(100), @api char(1),
@@ -34,15 +34,21 @@ DECLARE @i int = 1, @count int, @name nvarchar(100), @api char(1),
     @wide_expected_created bit = 0, @wide_actual_created bit = 0,
     @wide_expected_view_created bit = 0, @wide_actual_view_created bit = 0,
     @wide_different_view_created bit = 0, @invalid_name nvarchar(776),
-    @width_created bit = 0, @dbo_binding_created bit = 0,
+    @width_created bit = 0, @dbo_binding_created bit = 0, @probe_leaked bit = 0,
+    @punct_table_created bit = 0, @punct_proc_created bit = 0,
+    @punct_table_name nvarchar(128) = N'_assert_Price' + NCHAR(55357) + NCHAR(56832) + NCHAR(65312) + N'Year',
+    @punct_table nvarchar(258), @punct_proc nvarchar(258),
     @width_name nvarchar(258) = QUOTENAME(NCHAR(65283) + N'_assert_width'),
     @width_qualified nvarchar(300), @fixture_sql nvarchar(max), @preview_marker int,
     @emoji nvarchar(2) = NCHAR(55357) + NCHAR(56832),
     @long_pattern nvarchar(max), @long_actual nvarchar(max),
     @unicode_pattern nvarchar(max), @unicode_actual nvarchar(max), @short_emoji_value nvarchar(max),
-    @call_message nvarchar(max), @expected_diagnostic nvarchar(max);
+    @call_message nvarchar(max), @expected_diagnostic nvarchar(max),
+    @float_expected float, @float_actual float, @tolerance float;
 
 SET @width_qualified = N'dbo.' + @width_name;
+SET @punct_table = N'dbo.' + QUOTENAME(@punct_table_name);
+SET @punct_proc = N'tests.' + QUOTENAME(N'dbo.' + @punct_table_name + N'@literal');
 
 IF OBJECT_ID(N'tempdb..#assert_expected') IS NOT NULL OR OBJECT_ID(N'tempdb..#assert_actual') IS NOT NULL
     OR OBJECT_ID(N'tempdb..#assert_duplicates') IS NOT NULL OR OBJECT_ID(N'tempdb..#assert_values') IS NOT NULL
@@ -56,6 +62,7 @@ IF OBJECT_ID(N'tempdb..#assert_expected') IS NOT NULL OR OBJECT_ID(N'tempdb..#as
     OR OBJECT_ID(N'tempdb..#assert_edge_offset') IS NOT NULL OR OBJECT_ID(N'tempdb..#assert_edge_long') IS NOT NULL
     OR OBJECT_ID(N'test._assert_table_expected') IS NOT NULL
     OR OBJECT_ID(N'dbo._assert_table_expected') IS NOT NULL
+    OR OBJECT_ID(@punct_table) IS NOT NULL OR OBJECT_ID(@punct_proc) IS NOT NULL
     OR OBJECT_ID(N'test._assert_table_actual') IS NOT NULL
     OR OBJECT_ID(N'test._assert_table_different') IS NOT NULL
     OR OBJECT_ID(N'test._assert_wide_expected') IS NOT NULL OR OBJECT_ID(N'test._assert_wide_actual') IS NOT NULL
@@ -65,6 +72,12 @@ IF OBJECT_ID(N'tempdb..#assert_expected') IS NOT NULL OR OBJECT_ID(N'tempdb..#as
     THROW 51090, 'Assertion fixture names already exist; nothing was overwritten.', 1;
 
 BEGIN TRY
+SET @fixture_sql = N'CREATE TABLE ' + @punct_table + N' (id int);';
+EXEC(@fixture_sql);
+SET @punct_table_created = 1;
+SET @fixture_sql = N'CREATE PROC ' + @punct_proc + N' AS RETURN;';
+EXEC(@fixture_sql);
+SET @punct_proc_created = 1;
 CREATE TABLE dbo._assert_table_expected (id int);
 SET @dbo_binding_created = 1;
 SET @fixture_sql = N'CREATE TABLE ' + @width_qualified + N'(id int);';
@@ -144,6 +157,36 @@ INSERT #assert_edge_long SELECT text_value, bytes_value, offset_value, long_valu
 INSERT @cases (name, api, expected, actual, error_number, error_pattern) VALUES
     (N'empty data', 'D', N'SELECT 1 AS value WHERE 1 = 0', N'SELECT 2 AS value WHERE 1 = 0', 0, NULL),
     (N'property ordering', 'D', N'SELECT 1 AS id, N''text'' AS value', N'SELECT N''text'' AS value, 1 AS id', 0, NULL),
+    (N'padded JSON alias is distinct', 'D', N'SELECT 7 AS [id]', N'SELECT 7 AS [id ]', 70001, N'%Unit-test fail:%'),
+    (N'JSON alias case is distinct', 'D', N'SELECT 1 AS id', N'SELECT 1 AS ID', 70001, N'%Unit-test fail:%'),
+    (N'dotted JSON alias case is distinct', 'D', N'SELECT 1 AS [x.id]', N'SELECT 1 AS [x.ID]', 70001, N'%Unit-test fail:%'),
+    (N'identical dotted JSON alias', 'D', N'SELECT 1 AS [x.id]', N'SELECT 1 AS [x.id]', 0, NULL),
+    (N'deep JSON alias case is distinct', 'D', N'SELECT 1 AS [x.y.id]', N'SELECT 1 AS [x.y.ID]', 70001, N'%Unit-test fail:%'),
+    (N'JSON number exponent spelling is exact', 'J', N'[1e0]', N'[1E0]', 0, NULL),
+    (N'serialized projection identity', 'D', N'SELECT 1 AS [x.id],2 AS [x.n]',
+        N'SELECT JSON_QUERY(N''{"id":1,"n":2}'') AS x', 0, NULL),
+    (N'projection metadata detects collapsed columns', 'Q', N'SELECT 1 AS [x.id],2 AS [x.n]',
+        N'SELECT JSON_QUERY(N''{"id":1,"n":2}'') AS x', 70001, N'%schema%'),
+    (N'data delimiter before line comment', 'D', N'SELECT 1 AS id', N'SELECT 1 AS id; -- trailing comment', 0, NULL),
+    (N'data delimiter before nested block comment', 'D', N'SELECT 1 AS id',
+        N'SELECT 1 AS id; /* outer /* inner */ tail */', 0, NULL),
+    (N'quoted delimiter and comment tokens', 'D', N'SELECT N'';--/*''''x'' AS [id;--/*]',
+        N'SELECT N'';--/*''''x'' AS [id;--/*]; -- tail', 0, NULL),
+    (N'CTE delimiter after leading comment', 'G', N'[id] int',
+        N'-- comment' + NCHAR(10) + N';WITH p AS (SELECT 1 AS id) SELECT id FROM p;', 0, NULL),
+    (N'CTE delimiters around nested comments', 'G', N'[id] int',
+        N'/* outer /* nested */ tail */ ;WITH p AS (SELECT 1 AS id) SELECT id FROM p; -- tail', 0, NULL),
+    (N'quoted identifier comment tokens', 'G', N'[semi;]]--/*] int',
+        N'SELECT 1 AS [semi;]]--/*]; /* tail */', 0, NULL),
+    (N'nested JSON key is byte exact', 'J', N'[{"x":{"id":1}}]', N'[{"x":{"ID":1}}]', 0, NULL),
+    (N'nested JSON value is raw text', 'J', N'[{"x":{"value":"a"}}]', N'[{"x":{"value":"A"}}]', 0, NULL),
+    (N'nested JSON order is raw text', 'J', N'[{"x":{"a":1,"b":2}}]', N'[{"x":{"b":2,"a":1}}]', 0, NULL),
+    (N'JSON values retain case collation', 'D', N'SELECT N''alpha'' AS value', N'SELECT N''ALPHA'' AS value',
+        CASE WHEN N'alpha' = N'ALPHA' THEN 0 ELSE 70001 END, NULL),
+    (N'fullwidth semicolon is not a terminator', 'D', N'SELECT 1 AS value' + NCHAR(65307), N'SELECT 1 AS value', 102, N'%' + NCHAR(65307) + N'%'),
+    (N'JSON values retain padding semantics', 'D', N'SELECT N''x'' AS value', N'SELECT N''x '' AS value', 0, NULL),
+    (N'padded JSON property is distinct', 'N', N'[{"id":7}]', N'[{"id ":7}]', 0, NULL),
+    (N'NUL JSON property suffix is distinct', 'N', N'[{"id":7}]', N'[{"id\u0000":7}]', 0, NULL),
     (N'equal NULLs', 'D', N'SELECT CAST(NULL AS int) AS value', N'SELECT CAST(NULL AS int) AS value', 0, NULL),
     (N'trailing semicolon', 'D', N' SELECT 1 AS value; ', N'SELECT 1 AS value', 0, NULL),
     (N'line comment', 'D', N'SELECT 1 AS value -- comment', N'SELECT 1 AS value', 0, NULL),
@@ -160,9 +203,12 @@ INSERT @cases (name, api, expected, actual, error_number, error_pattern) VALUES
     (N'JSON number versus string', 'D', N'SELECT 1 AS value', N'SELECT N''1'' AS value', 70001, N'%Unit-test fail:%'),
     (N'expected NULL query', 'D', NULL, N'SELECT 1 AS value', 70001, N'%expected query must not be NULL or empty.%'),
     (N'expected empty query', 'D', N'', N'SELECT 1 AS value', 70001, N'%expected query must not be NULL or empty.%'),
+    (N'expected form feed query', 'D', NCHAR(12), N'SELECT 1 AS value', 70001, N'%expected query must not be NULL or empty.%'),
+    (N'expected Unicode whitespace query', 'D', NCHAR(0) + NCHAR(133) + NCHAR(160) + NCHAR(8203), N'SELECT 1 AS value', 70001, N'%expected query must not be NULL or empty.%'),
     (N'expected semicolon only', 'D', N';', N'SELECT 1 AS value', 70001, N'%expected query must not be NULL or empty.%'),
     (N'actual NULL query', 'D', N'SELECT 1 AS value', NULL, 70001, N'%actual query must not be NULL or empty.%'),
     (N'actual empty query', 'D', N'SELECT 1 AS value', N'', 70001, N'%actual query must not be NULL or empty.%'),
+    (N'actual form feed query', 'D', N'SELECT 1 AS value', NCHAR(12), 70001, N'%actual query must not be NULL or empty.%'),
     (N'actual semicolon only', 'D', N'SELECT 1 AS value', N';', 70001, N'%actual query must not be NULL or empty.%'),
     (N'validate inputs before execution', 'D', N'SELECT ttest_missing_column FROM sys.objects', NULL, 70001, N'%actual query must not be NULL or empty.%'),
     (N'expected query error propagates', 'D', N'SELECT ttest_missing_column FROM sys.objects', N'SELECT 1 AS value', 207, N'%ttest_missing_column%'),
@@ -189,6 +235,7 @@ INSERT @cases (name, api, expected, actual, error_number, error_pattern) VALUES
     (N'explicit signature rejects trailing NUL', 'S', N'[id] int' + NCHAR(0), N'SELECT 1 AS id', 70001, N'%schema%'),
     (N'NULL signature', 'S', NULL, N'SELECT 1 AS id', 70001, N'%expected schema must not be NULL or empty.%'),
     (N'empty signature', 'S', N'', N'SELECT 1 AS id', 70001, N'%expected schema must not be NULL or empty.%'),
+    (N'SQL whitespace signature', 'S', NCHAR(0) + NCHAR(11) + NCHAR(12) + NCHAR(160), N'SELECT 1 AS id', 70001, N'%expected schema must not be NULL or empty.%'),
     (N'explicit schema actual NULL', 'S', N'[id] int', NULL, 70001, N'%actual query: query must not be NULL or empty.%'),
     (N'metadata output', 'G', N'[id] int', N'SELECT 1 AS id', 0, NULL),
     (N'unqualified metadata object', 'G', NULL, N'SELECT * FROM _assert_table_expected', 70001, N'%schema-qualified%'),
@@ -198,15 +245,24 @@ INSERT @cases (name, api, expected, actual, error_number, error_pattern) VALUES
     (N'qualified CTE base object', 'G', N'[id] int', N'WITH p AS (SELECT * FROM dbo._assert_table_expected) SELECT * FROM p', 0, NULL),
     (N'unqualified expected schema object', 'Q', N'SELECT * FROM _assert_table_expected', N'SELECT 1 AS id', 70001, N'%expected query%schema-qualified%'),
     (N'unqualified actual schema object', 'Q', N'SELECT 1 AS id', N'SELECT * FROM _assert_table_expected', 70001, N'%actual query%schema-qualified%'),
+    (N'unqualified metadata under XACT_ABORT', 'H', NULL, N'SELECT * FROM _assert_table_expected', 70001, N'%schema-qualified%'),
     (N'quoted column name', 'G', N'[odd]]name] int', N'SELECT 1 AS [odd]]name]', 0, NULL),
     (N'CTE signature', 'G', N'[id] int', N';WITH p AS (SELECT 1 AS id) SELECT id FROM p;', 0, NULL),
     (N'UNION signature', 'G', N'[id] int', N'SELECT 1 AS id UNION ALL SELECT 2 AS id', 0, NULL),
     (N'metadata NULL query', 'G', NULL, NULL, 70001, N'%query must not be NULL or empty.%'),
     (N'metadata empty query', 'G', NULL, N'', 70001, N'%query must not be NULL or empty.%'),
+    (N'metadata SQL whitespace', 'G', NULL, NCHAR(0) + NCHAR(11) + NCHAR(12) + NCHAR(133) + NCHAR(8203), 70001, N'%query must not be NULL or empty.%'),
     (N'metadata semicolon only', 'G', NULL, N';', 70001, N'%query must not be NULL or empty.%'),
     (N'invalid SQL cleanup', 'G', NULL, N'SELECT FROM sys.objects', 156, N'%FROM%'),
     (N'duplicate column cleanup', 'G', NULL, N'SELECT 1 AS id, 2 AS id', 4506, N'%id%'),
     (N'view ORDER BY restrictions', 'G', NULL, N'SELECT object_id FROM sys.objects ORDER BY object_id', 1033, N'%ORDER BY%');
+
+INSERT @cases (name, api, expected, actual, error_number, error_pattern) VALUES
+    (N'literal discovery punctuation', 'D',
+        N'SELECT N''dbo'' AS tested_object_schema_name, N''' + @punct_table_name
+            + N''' AS tested_object_name, N''literal'' AS tested_action',
+        N'SELECT tested_object_schema_name, tested_object_name, tested_action FROM test.test WHERE OBJECT_ID(test_proc_full_name) = OBJECT_ID(N'''
+            + @punct_proc + N''')', 0, NULL);
 
 INSERT @cases (name, api, expected, actual, error_number, error_pattern) VALUES
     (N'expected whitespace', 'D', @whitespace, N'SELECT 1 AS id', 70001, N'%expected query must not be NULL or empty.%'),
@@ -219,7 +275,7 @@ SET @long_query = N'SELECT REPLICATE(CAST(N''x'' AS nvarchar(max)), 6000) AS val
 INSERT @cases (name, api, expected, actual, error_number, error_pattern) VALUES
     (N'long equal data', 'D', @long_query, @long_query, 0, NULL),
     (N'long data tail mismatch', 'D', @long_query,
-        N'SELECT REPLICATE(CAST(N''x'' AS nvarchar(max)), 6000) + N''y'' AS value', 70001, N'%Unit-test fail:%'),
+        N'SELECT REPLICATE(CAST(N''x'' AS nvarchar(max)), 6000) + N''y'' AS value', 70001, N'%expected:%bytes%but was :%y%bytes%'),
     (N'all formatted SQL types', 'G',
         N'[v] varchar(7), [vmax] varchar(max), [c] char(3), [b] binary(2), [vb] varbinary(8), [vbmax] varbinary(max), '
         + N'[n] nvarchar(7), [nmax] nvarchar(max), [nc] nchar(3), [amount] decimal(18,2), [quantity] numeric(12,4), '
@@ -348,13 +404,22 @@ UPDATE @cases SET message = N'Caller:' + REPLICATE(CONVERT(nvarchar(max), @emoji
         + N': LIKE pattern must not exceed 8000 bytes.'
 WHERE name = N'LIKE oversized pattern long context';
 
+INSERT @cases (name, api, expected, actual, tolerance, error_number, error_pattern) VALUES
+    (N'FLOAT rounded-down difference', 'F', N'1.0000000000000002E0', N'2E-16', 1, 70001, N'%Unit-test fail:%'),
+    (N'FLOAT rounded-down reverse', 'F', N'2E-16', N'1.0000000000000002E0', 1, 70001, N'%Unit-test fail:%'),
+    (N'FLOAT rounded-down negative', 'F', N'-1.0000000000000002E0', N'-2E-16', 1, 70001, N'%Unit-test fail:%'),
+    (N'FLOAT exact adjacent boundary', 'F', N'1.0000000000000002E0', N'2.2204460492503131E-16', 1, 0, NULL);
+INSERT @cases (name, api, actual, error_number, error_pattern) VALUES
+    (N'error LIKE exact byte limit', 'A', REPLICATE(CONVERT(nvarchar(max), N'%'), 4000), 0, NULL),
+    (N'error LIKE oversized pattern', 'A', REPLICATE(CONVERT(nvarchar(max), N'%'), 4000) + N'z', 70001, N'%must not exceed 8000 bytes%');
+
 SET @count = (SELECT COUNT(*) FROM @cases);
 WHILE @i <= @count
 BEGIN
     -- Arrange
     SELECT @name = name, @api = api, @expected = expected, @actual = actual,
         @expected_error = error_number, @expected_pattern = error_pattern,
-        @call_message = COALESCE(message, name), @expected_diagnostic = expected_diagnostic
+        @call_message = COALESCE(message, name), @expected_diagnostic = expected_diagnostic, @tolerance = tolerance
     FROM @cases WHERE id = @i;
     SELECT @error = 0, @error_message = NULL, @schema = N'stale output';
     DELETE @probes;
@@ -368,7 +433,32 @@ BEGIN
         ELSE IF @api = 'Q' EXEC test.assert_query_schemas_equal @name, @expected, @actual;
         ELSE IF @api = 'S' EXEC test.assert_schema_signature @name, @expected, @actual;
         ELSE IF @api = 'G' EXEC test.get_query_schema @name, @actual, @schema OUTPUT;
+        ELSE IF @api = 'H'
+        BEGIN
+            SET XACT_ABORT ON;
+            BEGIN TRAN;
+            EXEC test.get_query_schema @name, @actual, @schema OUTPUT;
+        END;
         ELSE IF @api = 'N' EXEC test.assert_not_equals @name, @expected, @actual;
+        ELSE IF @api = 'J'
+        BEGIN
+            DECLARE @json_equal bit = test.is_json_equal(@expected, @actual);
+            EXEC test.assert_equals @name, 0, @json_equal;
+        END;
+        ELSE IF @api = 'F'
+        BEGIN
+            SELECT @float_expected = CONVERT(float, @expected), @float_actual = CONVERT(float, @actual);
+            EXEC test.assert_float_equals @name, @float_expected, @float_actual, @tolerance;
+        END;
+        ELSE IF @api = 'A'
+        BEGIN
+            BEGIN TRY
+                THROW 51024, 'Caught error pattern control', 1;
+            END TRY
+            BEGIN CATCH
+                EXEC test.assert_error @name, 51024, @actual, 1;
+            END CATCH;
+        END;
         ELSE IF @api = 'L' EXEC test.assert_like @call_message, @expected, @actual;
         ELSE IF @api = 'O' EXEC test.assert_object_exists @name, @actual;
         ELSE IF @api = 'X' EXEC test.assert_object_does_not_exist @name, @actual;
@@ -378,9 +468,18 @@ BEGIN
     BEGIN CATCH
         SELECT @error = ERROR_NUMBER(), @error_message = ERROR_MESSAGE();
     END CATCH;
+    IF @api = 'H'
+    BEGIN
+        SET @probe_leaked = IIF(EXISTS (
+            SELECT object_id FROM sys.views
+            WHERE schema_id = SCHEMA_ID(N'test') AND name LIKE N'[_]query[_]schema[_]%'
+            EXCEPT SELECT object_id FROM @probes), 1, 0);
+        IF @@TRANCOUNT > 0 ROLLBACK;
+        SET XACT_ABORT OFF;
+    END;
 
     -- Assert
-    IF @error <> @expected_error OR
+    IF @error <> @expected_error OR (@api = 'H' AND @probe_leaked = 1) OR
         (@expected_pattern IS NOT NULL AND COALESCE(@error_message, N'') NOT LIKE @expected_pattern)
         OR (@api = 'G' AND @expected_error = 0 AND
             (@schema IS NULL OR CONVERT(varbinary(max), @schema) <> CONVERT(varbinary(max), @expected)))
@@ -424,6 +523,8 @@ DROP TABLE #assert_type, #assert_length, #assert_edge_expected, #assert_edge_act
     #assert_edge_encoding, #assert_edge_binary, #assert_edge_offset, #assert_edge_long;
 DROP TABLE test._assert_table_expected, test._assert_table_actual, test._assert_table_different;
 DROP TABLE dbo._assert_table_expected;
+SET @fixture_sql = N'DROP PROC ' + @punct_proc + N'; DROP TABLE ' + @punct_table + N';';
+EXEC(@fixture_sql);
 DROP VIEW test._assert_wide_expected_view, test._assert_wide_actual_view, test._assert_wide_different_view;
 DROP TABLE test._assert_wide_expected, test._assert_wide_actual;
 SET @fixture_sql = N'DROP TABLE ' + @width_qualified + N';';
@@ -431,6 +532,17 @@ EXEC(@fixture_sql);
 PRINT CONCAT(N'ASSERTION_PASS: ', @count, N' cases; no leaked probe views.');
 END TRY
 BEGIN CATCH
+    IF @@TRANCOUNT > 0 ROLLBACK;
+    IF @punct_proc_created = 1
+    BEGIN
+        SET @fixture_sql = N'DROP PROC IF EXISTS ' + @punct_proc + N';';
+        EXEC(@fixture_sql);
+    END;
+    IF @punct_table_created = 1
+    BEGIN
+        SET @fixture_sql = N'DROP TABLE IF EXISTS ' + @punct_table + N';';
+        EXEC(@fixture_sql);
+    END;
     DROP TABLE IF EXISTS #assert_expected, #assert_actual, #assert_duplicates, #assert_values,
         #assert_empty, #assert_schema, #assert_xml, #assert_variant, #assert_regular_copy, #assert_type, #assert_length,
         #assert_edge_expected, #assert_edge_actual, #assert_edge_encoding,

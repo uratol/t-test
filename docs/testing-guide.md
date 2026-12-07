@@ -11,16 +11,25 @@ assertions; it does not establish current coverage of every package or context.
 
 ## Basic installer verification
 
-The complete `install.sql` deploys the framework and executes **17 basic procedures /
+On SQL Server, the complete `install.sql` deploys the framework and executes **17 basic procedures /
 25 cases** with default registrations: fifteen static cases, four POWER vectors
 and six temporary REPLICATE combinations. Existing user tests are not executed.
 The naming validator still inspects names in the `tests` container.
 
 Installation provisions missing vector storage, preserves compatible saved rows,
 and inserts only missing standard POWER cases. Verification reads saved global vectors.
-It temporarily registers REPLICATE domains, restores their saved definitions, and
-removes dimension storage only if verification created it. Saved registrations can
+It registers REPLICATE domains only for an owned verification wrapper that calls
+the shipped procedure, leaving saved domains and extended metadata untouched, and
+removes dimension storage only if verification created it. Saved vectors can
 therefore change the basic case count.
+Warehouse explicitly skips the native-only resultset and data-types cases:
+15 basic procedures / 23 default cases. Discovery and catalog checks serialize
+with JSON_OBJECT/STRING_AGG. These platform changes are native-checked definitions,
+not evidence of a Warehouse run.
+Run one deployment operation per database at a time. An attention/timeout can
+bypass SQL CATCH; rerunning install or uninstall reclaims only exact, ownership-marked
+verification wrappers and their registrations. User procedures merely sharing the
+prefix are preserved.
 
 | Basic test | Checks |
 | --- | --- |
@@ -30,7 +39,7 @@ therefore change the basic case count.
 | `test.throw` | Native/raw failures, sentinel and error assertions |
 | `test.assert_equals` | Values, NULLs and caught mismatch |
 | `test.assert_float_equals` | Tolerance, NULLs and invalid/extreme inputs |
-| `test.assert_resultset_equals` | Ordered data, changed values and NULL versus absent columns |
+| `test.assert_resultset_equals` | SQL Server-only ordered data, changed values and NULL versus absent columns |
 | `test.assert_query_schemas_equal` | Schemas, signatures, CTEs and caught mismatches |
 | `test.assert_error` | Error number, LIKE message, state and invalid/sentinel contexts |
 | `test.assert_not_null` | Ordinary/empty bytes and NULL rejection |
@@ -38,7 +47,7 @@ therefore change the basic case count.
 | `test.is_equal` | Scalar shortcuts and direct ordered/raw JSON comparisons |
 | `sys.objects@tables` | All 12 shared catalog columns plus schema name |
 | `stdev@basic` | Known sample deviation and one/zero-value boundaries |
-| `data_types@basic` | Independent numeric, temporal, text, binary, GUID, NULL and spatial rows |
+| `data_types@basic` | SQL Server-only numeric, temporal, text, binary, GUID, NULL and spatial rows |
 | `power@vectors` | `2,3,8`, `3,2,9`, `5,0,1`, `-2,3,-8` |
 | `replicate@dimensions` | Two counts by three strings: six byte-length checks |
 
@@ -73,8 +82,9 @@ The SELECT-star installer retires 34 replaced standalone procedures, including C
 tests; CTAS materialization is no longer covered. Its runner resets only its two shared
 tests and registers 34 vectors through `test.vector`, preserving unrelated rows.
 The package uses global scope only. Repeating runs does not duplicate cases.
-The four data cases select the stable `test.run` catalog row; their scalar `FOR JSON`
-capture still needs separate Fabric validation.
+The four data cases select the stable `test.run` catalog row; their persistent-view
+comparisons use `assert_equals_table`, not scalar FOR JSON. Fabric execution still
+needs separate endpoint validation.
 
 Standalone [vector tests](../tests/regression/vector-tests.sql) and
 [dimension tests](../tests/regression/dimension-tests.sql) cover 37 and 29 scenarios.
@@ -121,11 +131,20 @@ mutation score. No checked-in CI or line/branch coverage configuration is includ
 | Harness | Scope |
 | --- | --- |
 | [api-tests.sql](../tests/regression/api-tests.sql) | Signatures, named calls, registration and seven independent equality-alias cases |
-| [assertion-tests.sql](../tests/regression/assertion-tests.sql) | 149 cases for data/schema assertions, qualified metadata binding, exact signatures, LIKE, object names, duplicate rows, code pages, binary lengths, offsets, limits and cleanup |
-| [logger-tests.ps1](../tests/regression/logger-tests.ps1) | 13 exact output cases for formatting, chunks, trailing spaces, Unicode and metadata |
-| [installation-tests.ps1](../tests/regression/installation-tests.ps1) | Transaction guards with XACT_ABORT OFF/ON and outer CATCH, legacy retirement and preservation on repeated uninstall |
+| [assertion-tests.sql](../tests/regression/assertion-tests.sql) | 184 cases for data/schema assertions, comment-aware delimiters and quoted tokens, serialized JSON identity, FLOAT boundaries, error-pattern limits, SQL whitespace, qualified metadata, transactional cleanup, Unicode discovery, signatures, duplicate rows and binary lengths |
+| [logger-tests.ps1](../tests/regression/logger-tests.ps1) | 27 exact output cases for assigned/unassigned placeholders, variant collation metadata, formatter-marker values, literal ASCII tokens versus fullwidth characters, NULL, formatting, chunks, trailing spaces, Unicode and metadata |
+| [installation-tests.ps1](../tests/regression/installation-tests.ps1) | Continued-client and caught transaction rejection, implicit rejection, scoped settings, mixed-case public-vector upgrades, stranded-key recovery, legacy retirement and repeated uninstall |
+| [installation-cancellation-tests.ps1](../tests/regression/installation-cancellation-tests.ps1) | Actual native timeout attention at a test-only pause; reinstall/uninstall recover marked wrappers and preserve unmarked user lookalikes |
+| [deployment-prerequisite-tests.ps1](../tests/regression/deployment-prerequisite-tests.ps1) | Native compatibility rejection before mutation, unrelated STDEV-name preservation, implicit uninstall and persistent-view data negatives |
 | [runner-tests.ps1](../tests/regression/runner-tests.ps1) | Discovery, filters, registrations, hooks, localized failure classification, executable logger/session/fixture recipes and negative-domain controls; no Fabric syntax or email regex execution |
 | [select-star-package-tests.ps1](../tests/regression/select-star-package-tests.ps1) | Definition-only install, repeatable registration and native schema match/mismatch |
+
+Vector/dimension regression suites exercise global clear-all in the fresh owned
+release database. Standalone execution requires an unextended two-column vector
+registry; extended registries are rejected before mutation, not silently stripped
+of metadata. Do not run these destructive suites against shared/customer data.
+The release also seeds and verifies owned PK/FK/CHECK/DEFAULT catalog fixtures,
+so constraint examples compare nonempty rows.
 
 The release harness includes these checks. When running individual PowerShell
 harnesses, supply their required endpoint/database arguments and use an existing
@@ -140,23 +159,26 @@ in one dedicated test-Warehouse session, including every `GO` batch.
 The installer adds sixteen positive procedures and missing standard global vectors,
 including six typed-argument cases; repeated installation preserves saved definitions.
 
-The runner executes all seventeen basic procedures and sixteen additional positive
+The Warehouse runner executes fifteen supported basic procedures and sixteen additional positive
 procedures, plus disposable scenario probes. It covers assertions/errors, JSON
 equality, formatting, logging, argument binding, scope and runner lifecycle behavior.
 Fabric skips mutable-session-scope checks; native exact logger output has a separate
-13-case PowerShell harness.
+27-case PowerShell harness.
 
 Use only standard registrations for selected procedures: missing cases require
-reinstallation, and extra vectors/domains break the strict 41-case expectation.
+reinstallation, and extra vectors/domains break the strict 39-case Warehouse expectation
+(41 on SQL Server).
 Unrelated registrations are neither selected nor cleared. Pre-existing caller
 `#test_vectors`/`#test_dimension_values` tables are rejected without changing them.
 SQL Server restores caller scope;
 Fabric uses global only.
 
-Expected: **49 scenario groups, 33 positive/basic procedures / 41 cases, `PASSED`,
+Expected on Warehouse: **49 scenario groups, 31 positive/basic procedures / 39 cases, `PASSED`,
 zero failed groups and zero known bugs**. Inspect both final grids:
 `scenario/status/detail` and `coverage_result/failed_groups/known_bug_groups`.
 The last column is retained for result-shape compatibility, not a known-bug allowance.
+SQL Server includes both native-only basics and expects **33 procedures / 41 cases**
+within the same 49 scenario groups.
 
 Deliberate duplicate probes emit error 50000 outside TRY/CATCH. A query editor can
 flag those batches as failed: continue through the final batch and inspect the grids.

@@ -104,23 +104,18 @@ BEGIN
 	DECLARE @expected nvarchar(max), @actual nvarchar(max);
 
 	-- Arrange
-	SET @expected = (
-		SELECT {{projection}}
-		FROM sys.objects o
-		WHERE {{filter}}
-		ORDER BY SCHEMA_NAME(o.schema_id) COLLATE Latin1_General_100_BIN2,
-			o.name COLLATE Latin1_General_100_BIN2
-		FOR JSON PATH, INCLUDE_NULL_VALUES
-	);
+	SELECT @expected = CONCAT(N''['', STRING_AGG(CONVERT(nvarchar(max),
+		JSON_OBJECT({{json_projection}})), N'','')
+		WITHIN GROUP (ORDER BY r.schema_name COLLATE Latin1_General_100_BIN2,
+			r.object_name COLLATE Latin1_General_100_BIN2), N'']'')
+	FROM (SELECT {{projection}} FROM sys.objects o WHERE {{filter}}) r;
 
 	-- Act
-	SET @actual = (
-		SELECT r.*
-		FROM ({{counterpart}}) r
-		ORDER BY r.schema_name COLLATE Latin1_General_100_BIN2,
-			r.object_name COLLATE Latin1_General_100_BIN2
-		FOR JSON PATH, INCLUDE_NULL_VALUES
-	);
+	SELECT @actual = CONCAT(N''['', STRING_AGG(CONVERT(nvarchar(max),
+		JSON_OBJECT({{json_projection}})), N'','')
+		WITHIN GROUP (ORDER BY r.schema_name COLLATE Latin1_General_100_BIN2,
+			r.object_name COLLATE Latin1_General_100_BIN2), N'']'')
+	FROM ({{counterpart}}) r;
 
 	-- Assert
 	EXEC test.assert_equals
@@ -130,7 +125,7 @@ END;';
 
 DECLARE @case_id int = 1, @case_count int = (SELECT COUNT(*) FROM #tt_sys_objects_cases),
 	@expected_count int = 12, @action_name nvarchar(128), @procedure_name nvarchar(128),
-	@filter nvarchar(max), @projection nvarchar(max), @counterpart nvarchar(max), @sql nvarchar(max);
+	@filter nvarchar(max), @projection nvarchar(max), @counterpart nvarchar(max), @sql nvarchar(max), @json_projection nvarchar(max);
 
 BEGIN TRY
 	IF @case_count <> @expected_count
@@ -142,10 +137,19 @@ BEGIN TRY
 		SELECT @action_name = action_name, @filter = objects_filter, @projection = objects_projection,
 			@counterpart = counterpart_query
 		FROM #tt_sys_objects_cases WHERE case_id = @case_id;
+		SELECT @json_projection = STRING_AGG(CONVERT(nvarchar(max),
+			NCHAR(39) + REPLACE(alias_name, NCHAR(39), NCHAR(39) + NCHAR(39))
+			+ NCHAR(39) + N': r.' + QUOTENAME(alias_name)), N',')
+			WITHIN GROUP (ORDER BY ordinal)
+		FROM STRING_SPLIT(@projection, N',', 1)
+		CROSS APPLY (SELECT CASE WHEN CHARINDEX(N' AS ', value) > 0
+			THEN TRIM(SUBSTRING(value, CHARINDEX(N' AS ', value) + 4, 4000))
+			ELSE PARSENAME(TRIM(value), 1) END AS alias_name) aliases;
 		SET @procedure_name = N'sys.objects@' + @action_name;
 		SET @sql = REPLACE(@template, N'{{procedure}}', QUOTENAME(@procedure_name));
 		SET @sql = REPLACE(@sql, N'{{filter}}', @filter);
 		SET @sql = REPLACE(@sql, N'{{projection}}', @projection);
+		SET @sql = REPLACE(@sql, N'{{json_projection}}', @json_projection);
 		SET @sql = REPLACE(@sql, N'{{counterpart}}', @counterpart);
 		SET @sql = REPLACE(@sql, N'{{label}}',
 			IIF(@action_name LIKE N'information_schema.%', @action_name, N'sys.' + @action_name));

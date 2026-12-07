@@ -13,7 +13,10 @@ $lifecycleOwned = $false
 $restoreFramework = $false
 $createdDimensionStore = $false
 $upgradeOwned = $false
+$annotationOwned = $false
 $schema = 'installation_probe_' + [guid]::NewGuid().ToString('N')
+$annotationName = $schema + '_annotation'
+$annotationConstraint = $schema + '_reject'
 $installBatches = @([regex]::Split($installer, '(?im)^\s*GO\s*$') | Where-Object { $_.Trim() })
 
 function Invoke-InstallationSql([string] $Sql, [switch] $AllowGuardErrors) {
@@ -37,6 +40,11 @@ function Invoke-InstallationSql([string] $Sql, [switch] $AllowGuardErrors) {
     }
 }
 
+$schemaResult = Invoke-InstallationSql "PRINT N'INSTALL_SCHEMA:' + QUOTENAME(SCHEMA_NAME(SCHEMA_ID(N'tests')));"
+$schemaMatch = [regex]::Match($schemaResult, '(?m)^INSTALL_SCHEMA:(.+)\r?$')
+if (-not $schemaMatch.Success) { throw 'Install the framework before running installation checks.' }
+$testSchemaQuoted = $schemaMatch.Groups[1].Value.Trim().Replace("'", "''")
+
 $null = Invoke-InstallationSql @"
 IF OBJECT_ID(N'test.run', N'P') IS NULL
     THROW 51090, 'Install the framework before running installation checks.', 1;
@@ -45,26 +53,38 @@ IF OBJECT_ID(N'test.error') IS NOT NULL
 IF OBJECT_ID(N'test.set_scope') IS NOT NULL OR OBJECT_ID(N'test.reset') IS NOT NULL
     OR OBJECT_ID(N'test.is_float_equals') IS NOT NULL
     OR OBJECT_ID(N'test.assert_schema') IS NOT NULL OR OBJECT_ID(N'test.assert_schema_equals') IS NOT NULL
-    OR OBJECT_ID(N'[tests].[test.assert_schema_equals]') IS NOT NULL
-    OR OBJECT_ID(N'[tests].[test.set_scope@fc_context]') IS NOT NULL
-    OR OBJECT_ID(N'[tests].[test.set_registration_scope@fc_context]') IS NOT NULL
+    OR OBJECT_ID(N'$testSchemaQuoted.[test.assert_schema_equals]') IS NOT NULL
+    OR OBJECT_ID(N'$testSchemaQuoted.[test.set_scope@fc_context]') IS NOT NULL
+    OR OBJECT_ID(N'$testSchemaQuoted.[test.set_registration_scope@fc_context]') IS NOT NULL
+    OR OBJECT_ID(N'test.normalize_json') IS NOT NULL OR OBJECT_ID(N'test.normalize_number') IS NOT NULL
+    OR OBJECT_ID(N'test.openjson_compare_value') IS NOT NULL
+    OR OBJECT_ID(N'$testSchemaQuoted.[test.normalize_json@fc_normalization]') IS NOT NULL
+    OR OBJECT_ID(N'$testSchemaQuoted.[test.normalize_json@fc_numbers]') IS NOT NULL
+    OR OBJECT_ID(N'$testSchemaQuoted.[test.normalize_number@fc_numbers]') IS NOT NULL
     OR EXISTS (SELECT 1 FROM test.test_vectors
-        WHERE procedure_name IN (N'[tests].[test.set_scope@fc_context]', N'[tests].[test.set_registration_scope@fc_context]',
-            N'[tests].[test.assert_schema_equals]', N'[tests].[test.assert_query_schemas_equal]'))
+        WHERE procedure_name IN (N'$testSchemaQuoted.[test.set_scope@fc_context]', N'$testSchemaQuoted.[test.set_registration_scope@fc_context]',
+            N'$testSchemaQuoted.[test.assert_schema_equals]', N'$testSchemaQuoted.[test.assert_query_schemas_equal]'))
     THROW 51090, 'Run lifecycle checks before optional scope-test installation.', 1;
 IF OBJECT_ID(N'test.test_dimension_values', N'U') IS NOT NULL
     EXEC(N'IF EXISTS (SELECT 1 FROM test.test_dimension_values
-        WHERE procedure_name IN (N''[tests].[test.set_scope@fc_context]'', N''[tests].[test.set_registration_scope@fc_context]'',
-            N''[tests].[test.assert_schema_equals]'', N''[tests].[test.assert_query_schemas_equal]''))
+        WHERE procedure_name IN (N''$testSchemaQuoted.[test.set_scope@fc_context]'', N''$testSchemaQuoted.[test.set_registration_scope@fc_context]'',
+            N''$testSchemaQuoted.[test.assert_schema_equals]'', N''$testSchemaQuoted.[test.assert_query_schemas_equal]''))
         THROW 51090, ''Scope-test dimension fixture collision; nothing was changed.'', 1;');
 "@
 
 # Arrange
 $callerSetup = @"
 SET XACT_ABORT OFF;
-CREATE TABLE #installation_caller (value int, xact_abort int);
+CREATE TABLE #installation_caller (value int, options int, log_definition nvarchar(max));
+SELECT procedure_name, parameters INTO #installation_vectors FROM test.test_vectors WHERE 1 = 0;
 BEGIN TRAN;
-INSERT #installation_caller VALUES (42, @@OPTIONS & 16384);
+EXEC(N'CREATE FUNCTION test.error() RETURNS int AS BEGIN RETURN 123; END;');
+EXEC(N'ALTER PROCEDURE test.log @message nvarchar(max) = NULL AS RETURN;');
+DELETE test.test_vectors WHERE procedure_name =
+    QUOTENAME(OBJECT_SCHEMA_NAME(OBJECT_ID(N'$testSchemaQuoted.[power@vectors]'))) + N'.'
+    + QUOTENAME(OBJECT_NAME(OBJECT_ID(N'$testSchemaQuoted.[power@vectors]')));
+INSERT #installation_vectors SELECT procedure_name, parameters FROM test.test_vectors;
+INSERT #installation_caller VALUES (42, @@OPTIONS, OBJECT_DEFINITION(OBJECT_ID(N'test.log')));
 GO
 "@
 $callerAssert = @"
@@ -72,20 +92,32 @@ GO
 -- Assert
 DECLARE @preserved bit = IIF(@@TRANCOUNT = 1
     AND XACT_STATE() = 1
-    AND EXISTS (SELECT 1 FROM #installation_caller WHERE value = 42 AND xact_abort = (@@OPTIONS & 16384)), 1, 0);
+    AND EXISTS (SELECT 1 FROM #installation_caller WHERE value = 42 AND options = @@OPTIONS), 1, 0);
 DECLARE @modules_preserved bit = IIF(OBJECT_ID(N'test.run', N'P') IS NOT NULL
-    AND OBJECT_ID(N'[tests].[test.assert_equals]', N'P') IS NOT NULL, 1, 0);
+    AND OBJECT_ID(N'$testSchemaQuoted.[test.assert_equals]', N'P') IS NOT NULL
+    AND OBJECT_ID(N'test.error', N'FN') IS NOT NULL
+    AND EXISTS (SELECT 1 FROM #installation_caller
+        WHERE CONVERT(varbinary(max), log_definition) =
+            CONVERT(varbinary(max), OBJECT_DEFINITION(OBJECT_ID(N'test.log')))), 1, 0);
+DECLARE @vectors_preserved bit = IIF(NOT EXISTS (
+    SELECT procedure_name, parameters, COUNT_BIG(*) FROM test.test_vectors GROUP BY procedure_name, parameters
+    EXCEPT SELECT procedure_name, parameters, COUNT_BIG(*) FROM #installation_vectors GROUP BY procedure_name, parameters)
+    AND NOT EXISTS (
+    SELECT procedure_name, parameters, COUNT_BIG(*) FROM #installation_vectors GROUP BY procedure_name, parameters
+    EXCEPT SELECT procedure_name, parameters, COUNT_BIG(*) FROM test.test_vectors GROUP BY procedure_name, parameters), 1, 0);
 IF @@TRANCOUNT > 0 ROLLBACK;
 IF @preserved = 0
     THROW 51099, 'A lifecycle guard damaged the caller transaction.', 1;
 IF @modules_preserved = 0
-    THROW 51099, 'A rejected lifecycle script removed framework objects.', 1;
+    THROW 51099, 'A rejected lifecycle script changed module definitions or legacy objects.', 1;
+IF @vectors_preserved = 0
+    THROW 51099, 'A rejected lifecycle script changed shared registrations.', 1;
 PRINT 'PASS: caller transaction preserved.';
 "@
 
 foreach ($xactAbort in @('OFF', 'ON')) {
     foreach ($script in @(
-        @{ Name = 'install.sql'; Text = $installer; Guards = 2 },
+        @{ Name = 'install.sql'; Text = $installer; Guards = 1 },
         @{ Name = 'uninstall.sql'; Text = $uninstaller; Guards = 1 }
     )) {
         # Arrange
@@ -105,7 +137,6 @@ foreach ($xactAbort in @('OFF', 'ON')) {
 
     foreach ($guard in @(
         @{ Text = $installBatches[0]; Message = 'Run install.sql outside a transaction.' },
-        @{ Text = $installBatches[-1]; Message = 'Run install.sql outside a transaction.' },
         @{ Text = $uninstaller; Message = 'Run uninstall.sql outside a transaction.' }
     )) {
         # Arrange
@@ -141,6 +172,42 @@ IF @modules_preserved = 0
 "@
     }
 }
+
+foreach ($xactAbort in @('OFF', 'ON')) {
+    $result = Invoke-InstallationSql @"
+SET XACT_ABORT $xactAbort;
+SELECT @@OPTIONS AS options, OBJECT_DEFINITION(OBJECT_ID(N'test.log')) AS definition
+INTO #implicit_install_snapshot;
+SET IMPLICIT_TRANSACTIONS ON;
+GO
+$installer
+GO
+DECLARE @after_count int = @@TRANCOUNT, @after_options int = @@OPTIONS;
+SET IMPLICIT_TRANSACTIONS OFF;
+IF @@TRANCOUNT > 0 ROLLBACK;
+IF @after_count <> 0 OR NOT EXISTS (
+    SELECT 1 FROM #implicit_install_snapshot WHERE @after_options = (options | 2)
+        AND CONVERT(varbinary(max), definition) =
+            CONVERT(varbinary(max), OBJECT_DEFINITION(OBJECT_ID(N'test.log'))))
+    THROW 51099, 'Implicit-transaction installation rejection changed modules, options or transaction state.', 1;
+PRINT 'PASS: implicit installation rejection preserved caller state.';
+"@ -AllowGuardErrors
+    if ($result -notmatch 'PASS: implicit installation rejection preserved caller state\.' -or
+        [regex]::Matches($result, '(?m)^Msg 50000,').Count -ne 1) {
+        throw 'The installer did not reject implicit transactions before deployment.'
+    }
+}
+$null = Invoke-InstallationSql @"
+SET QUOTED_IDENTIFIER OFF;
+$installer
+IF EXISTS (SELECT 1 FROM sys.sql_modules
+    WHERE object_id IN (OBJECT_ID(N'test.log'), OBJECT_ID(N'test.run'),
+        OBJECT_ID(N'test.format_message'), OBJECT_ID(N'test.test_procedures'))
+        AND (uses_quoted_identifier = 0 OR uses_ansi_nulls = 0))
+    THROW 51099, 'Installer module definitions did not inherit normalized SET options.', 1;
+IF (@@OPTIONS & 256) <> 0
+    THROW 51099, 'Scoped installer normalization changed caller QUOTED_IDENTIFIER.', 1;
+"@
 
 try {
     # Arrange
@@ -208,66 +275,58 @@ EXEC(N'CREATE PROC test.assert_schema @message nvarchar(max),
 EXEC(N'CREATE PROC test.assert_schema_equals @message nvarchar(max),
     @expected_query nvarchar(max), @actual_query nvarchar(max) AS RETURN;');
 EXEC(N'CREATE PROC [tests].[test.assert_schema_equals] AS RETURN;');
-INSERT test.test_vectors VALUES
-    ('[tests].[test.set_scope@fc_context]', '/* retained */'),
-    ('[tests].[test.set_scope@fc_context]', '/* retained */'),
-    ('[tests].[test.assert_schema_equals]', '/* retained */'),
-    ('[tests].[test.assert_schema_equals]', '/* retained */');
+EXEC(N'CREATE FUNCTION test.normalize_json(@value nvarchar(max)) RETURNS nvarchar(max) AS BEGIN RETURN @value; END;');
+EXEC(N'CREATE FUNCTION test.normalize_number(@value nvarchar(max)) RETURNS nvarchar(max) AS BEGIN RETURN @value; END;');
+EXEC(N'CREATE FUNCTION test.openjson_compare_value(@value nvarchar(max)) RETURNS bit AS BEGIN RETURN 1; END;');
+EXEC(N'CREATE PROC [tests].[test.normalize_json@fc_normalization] AS RETURN;');
+EXEC(N'CREATE PROC [tests].[test.normalize_json@fc_numbers] AS RETURN;');
+EXEC(N'CREATE PROC [tests].[test.normalize_number@fc_numbers] AS RETURN;');
+EXEC test.vector N'$testSchemaQuoted.[test.set_scope@fc_context]', N'/* retained */';
+EXEC test.vector N'$testSchemaQuoted.[test.set_scope@fc_context]', N'/* retained */';
+EXEC test.vector N'$testSchemaQuoted.[test.assert_schema_equals]', N'/* retained */';
+EXEC test.vector N'$testSchemaQuoted.[test.assert_schema_equals]', N'/* retained */';
 INSERT test.test_dimension_values VALUES
-    ('[tests].[test.set_scope@fc_context]', '@retained', '7'),
-    ('[tests].[test.set_scope@fc_context]', '@retained', '7');
+    ('$testSchemaQuoted.[test.set_scope@fc_context]', '@retained', '7'),
+    ('$testSchemaQuoted.[test.set_scope@fc_context]', '@retained', '7');
 COMMIT;
 "@
     $upgradeOwned = $true
 
     # Act: a rejected upgrade must not migrate data or retire old names across GO.
-    $legacyAssert = $callerAssert.Replace('IF @@TRANCOUNT > 0 ROLLBACK;', @'
+    $legacyAssert = $callerAssert.Replace('IF @@TRANCOUNT > 0 ROLLBACK;', @"
 IF OBJECT_ID(N'test.set_scope', N'P') IS NULL OR OBJECT_ID(N'test.reset', N'P') IS NULL
     OR OBJECT_ID(N'test.is_float_equals', N'FN') IS NULL
     OR OBJECT_ID(N'test.assert_schema', N'P') IS NULL OR OBJECT_ID(N'test.assert_schema_equals', N'P') IS NULL
-    OR OBJECT_ID(N'[tests].[test.assert_schema_equals]', N'P') IS NULL
-    OR (SELECT COUNT(*) FROM test.test_vectors WHERE procedure_name = '[tests].[test.assert_schema_equals]') <> 2
-    OR OBJECT_ID(N'[tests].[test.set_scope@fc_context]', N'P') IS NULL
-    OR (SELECT COUNT(*) FROM test.test_vectors WHERE procedure_name = '[tests].[test.set_scope@fc_context]') <> 2
-    OR (SELECT COUNT(*) FROM test.test_dimension_values WHERE procedure_name = '[tests].[test.set_scope@fc_context]') <> 2
+    OR OBJECT_ID(N'$testSchemaQuoted.[test.assert_schema_equals]', N'P') IS NULL
+    OR OBJECT_ID(N'test.normalize_json', N'FN') IS NULL
+    OR OBJECT_ID(N'test.normalize_number', N'FN') IS NULL
+    OR OBJECT_ID(N'test.openjson_compare_value', N'FN') IS NULL
+    OR (SELECT COUNT(*) FROM test.test_vectors WHERE procedure_name = '$testSchemaQuoted.[test.assert_schema_equals]') <> 2
+    OR OBJECT_ID(N'$testSchemaQuoted.[test.set_scope@fc_context]', N'P') IS NULL
+    OR (SELECT COUNT(*) FROM test.test_vectors WHERE procedure_name = '$testSchemaQuoted.[test.set_scope@fc_context]') <> 2
+    OR (SELECT COUNT(*) FROM test.test_dimension_values WHERE procedure_name = '$testSchemaQuoted.[test.set_scope@fc_context]') <> 2
     SET @modules_preserved = 0;
 IF @@TRANCOUNT > 0 ROLLBACK;
-'@)
+"@)
     foreach ($xactAbort in @('OFF', 'ON')) {
         $setup = $callerSetup.Replace('SET XACT_ABORT OFF;', "SET XACT_ABORT $xactAbort;")
         $result = Invoke-InstallationSql ($setup + "`n" + $installer + "`n" + $legacyAssert) -AllowGuardErrors
 
         # Assert
         if ($result -notmatch '(?m)^PASS: caller transaction preserved\.\r?$' -or
-                [regex]::Matches($result, '(?m)^Msg 50000,').Count -ne 2) {
+                [regex]::Matches($result, '(?m)^Msg 50000,').Count -ne 1) {
             throw "Rejected API upgrade changed old modules/registrations with XACT_ABORT $xactAbort."
         }
     }
 
-    # Act: upgrade twice without clearing either registry.
-    $null = Invoke-InstallationSql @"
-SELECT CASE WHEN procedure_name = '[tests].[test.set_scope@fc_context]'
-    THEN '[tests].[test.set_registration_scope@fc_context]'
-    WHEN procedure_name = '[tests].[test.assert_schema_equals]'
-    THEN '[tests].[test.assert_query_schemas_equal]' ELSE procedure_name END AS procedure_name,
-    parameters INTO #expected_vectors FROM test.test_vectors;
-SELECT CASE WHEN procedure_name = '[tests].[test.set_scope@fc_context]'
-    THEN '[tests].[test.set_registration_scope@fc_context]'
-    WHEN procedure_name = '[tests].[test.assert_schema_equals]'
-    THEN '[tests].[test.assert_query_schemas_equal]' ELSE procedure_name END AS procedure_name,
-    parameter_name, value INTO #expected_dimensions FROM test.test_dimension_values;
-GO
-$installer
-$installer
-GO
--- Assert
+    $upgradeAssertions = @"
 IF OBJECT_ID(N'test.set_scope') IS NOT NULL OR OBJECT_ID(N'test.reset') IS NOT NULL
     OR OBJECT_ID(N'test.is_float_equals') IS NOT NULL
     OR OBJECT_ID(N'test.assert_schema') IS NOT NULL OR OBJECT_ID(N'test.assert_schema_equals') IS NOT NULL
-    OR OBJECT_ID(N'[tests].[test.assert_schema_equals]') IS NOT NULL
-    OR OBJECT_ID(N'[tests].[test.assert_query_schemas_equal]', N'P') IS NULL
-    OR OBJECT_ID(N'[tests].[test.set_scope@fc_context]') IS NOT NULL
-    OR OBJECT_ID(N'[tests].[test.set_registration_scope@fc_context]', N'P') IS NULL
+    OR OBJECT_ID(N'$testSchemaQuoted.[test.assert_schema_equals]') IS NOT NULL
+    OR OBJECT_ID(N'$testSchemaQuoted.[test.assert_query_schemas_equal]', N'P') IS NULL
+    OR OBJECT_ID(N'$testSchemaQuoted.[test.set_scope@fc_context]') IS NOT NULL
+    OR OBJECT_ID(N'$testSchemaQuoted.[test.set_registration_scope@fc_context]', N'P') IS NULL
     THROW 51099, 'API upgrade did not replace deprecated modules.', 1;
 IF EXISTS (
     SELECT procedure_name, parameters, COUNT_BIG(*) FROM test.test_vectors GROUP BY procedure_name, parameters
@@ -284,15 +343,48 @@ IF EXISTS (
     EXCEPT SELECT procedure_name, parameter_name, value, COUNT_BIG(*) FROM test.test_dimension_values GROUP BY procedure_name, parameter_name, value)
     THROW 51099, 'API upgrade changed saved dimension values or multiplicity.', 1;
 "@
+    # Act: independently check the live upgrade, then stranded-key recovery.
+    $null = Invoke-InstallationSql @"
+SELECT CASE WHEN procedure_name = '$testSchemaQuoted.[test.set_scope@fc_context]'
+    THEN '$testSchemaQuoted.[test.set_registration_scope@fc_context]'
+    WHEN procedure_name = '$testSchemaQuoted.[test.assert_schema_equals]'
+    THEN '$testSchemaQuoted.[test.assert_query_schemas_equal]' ELSE procedure_name END AS procedure_name,
+    parameters INTO #expected_vectors FROM test.test_vectors;
+SELECT CASE WHEN procedure_name = '$testSchemaQuoted.[test.set_scope@fc_context]'
+    THEN '$testSchemaQuoted.[test.set_registration_scope@fc_context]'
+    WHEN procedure_name = '$testSchemaQuoted.[test.assert_schema_equals]'
+    THEN '$testSchemaQuoted.[test.assert_query_schemas_equal]' ELSE procedure_name END AS procedure_name,
+    parameter_name, value INTO #expected_dimensions FROM test.test_dimension_values;
+GO
+$installer
+GO
+$upgradeAssertions
+GO
+-- Exercise keys stranded by an older upgrade after the legacy procedures were removed.
+UPDATE test.test_vectors SET procedure_name = CASE
+    WHEN procedure_name = '$testSchemaQuoted.[test.set_registration_scope@fc_context]'
+        THEN '$testSchemaQuoted.[test.set_scope@fc_context]'
+    ELSE '$testSchemaQuoted.[test.assert_schema_equals]' END
+WHERE parameters = '/* retained */' AND procedure_name IN
+    ('$testSchemaQuoted.[test.set_registration_scope@fc_context]', '$testSchemaQuoted.[test.assert_query_schemas_equal]');
+IF @@ROWCOUNT <> 4 THROW 51099, 'Orphan vector setup did not rewrite four saved rows.', 1;
+UPDATE test.test_dimension_values SET procedure_name = '$testSchemaQuoted.[test.set_scope@fc_context]'
+WHERE procedure_name = '$testSchemaQuoted.[test.set_registration_scope@fc_context]' AND parameter_name = '@retained';
+IF @@ROWCOUNT <> 2 THROW 51099, 'Orphan dimension setup did not rewrite two saved rows.', 1;
+GO
+$installer
+GO
+$upgradeAssertions
+"@
 
     # Arrange
     $null = Invoke-InstallationSql @"
 DROP PROC [tests].[test.set_registration_scope@fc_context];
 EXEC(N'CREATE PROC [tests].[test.set_scope@fc_context] AS RETURN;');
-UPDATE test.test_vectors SET procedure_name = '[tests].[test.set_scope@fc_context]'
-    WHERE procedure_name = '[tests].[test.set_registration_scope@fc_context]';
-UPDATE test.test_dimension_values SET procedure_name = '[tests].[test.set_scope@fc_context]'
-    WHERE procedure_name = '[tests].[test.set_registration_scope@fc_context]';
+UPDATE test.test_vectors SET procedure_name = '$testSchemaQuoted.[test.set_scope@fc_context]'
+    WHERE procedure_name = '$testSchemaQuoted.[test.set_registration_scope@fc_context]';
+UPDATE test.test_dimension_values SET procedure_name = '$testSchemaQuoted.[test.set_scope@fc_context]'
+    WHERE procedure_name = '$testSchemaQuoted.[test.set_registration_scope@fc_context]';
 "@
 
     # Act
@@ -300,9 +392,9 @@ UPDATE test.test_dimension_values SET procedure_name = '[tests].[test.set_scope@
 
     # Assert: native-only function names must not be bound while creating the module.
     $null = Invoke-InstallationSql @"
-DECLARE @definition nvarchar(max) = OBJECT_DEFINITION(OBJECT_ID(N'[tests].[test.set_registration_scope@fc_context]'));
+DECLARE @definition nvarchar(max) = OBJECT_DEFINITION(OBJECT_ID(N'$testSchemaQuoted.[test.set_registration_scope@fc_context]'));
 IF @definition IS NULL THROW 51099, 'Scope self-test was not installed.', 1;
-SET @definition = REPLACE(@definition, N'[tests].[test.set_registration_scope@fc_context]',
+SET @definition = REPLACE(@definition, N'$testSchemaQuoted.[test.set_registration_scope@fc_context]',
     N'[$schema].[scope_compile_probe]');
 SET @definition = REPLACE(@definition, N'SQL_VARIANT_PROPERTY', N'__ttest_unsupported_native_function');
 EXEC sys.sp_executesql @definition;
@@ -311,15 +403,46 @@ DROP PROC [$schema].[scope_compile_probe];
 
     # Assert
     $null = Invoke-InstallationSql @"
-IF OBJECT_ID(N'[tests].[test.set_scope@fc_context]') IS NOT NULL
-    OR OBJECT_ID(N'[tests].[test.set_registration_scope@fc_context]', N'P') IS NULL
-    OR EXISTS (SELECT 1 FROM test.test_vectors WHERE procedure_name = '[tests].[test.set_scope@fc_context]')
-    OR EXISTS (SELECT 1 FROM test.test_dimension_values WHERE procedure_name = '[tests].[test.set_scope@fc_context]')
+IF OBJECT_ID(N'$testSchemaQuoted.[test.set_scope@fc_context]') IS NOT NULL
+    OR OBJECT_ID(N'$testSchemaQuoted.[test.set_registration_scope@fc_context]', N'P') IS NULL
+    OR EXISTS (SELECT 1 FROM test.test_vectors WHERE procedure_name = '$testSchemaQuoted.[test.set_scope@fc_context]')
+    OR EXISTS (SELECT 1 FROM test.test_dimension_values WHERE procedure_name = '$testSchemaQuoted.[test.set_scope@fc_context]')
     OR (SELECT COUNT(*) FROM test.test_vectors
-        WHERE procedure_name = '[tests].[test.set_registration_scope@fc_context]' AND parameters = '/* retained */') <> 2
+        WHERE procedure_name = '$testSchemaQuoted.[test.set_registration_scope@fc_context]' AND parameters = '/* retained */') <> 2
     OR (SELECT COUNT(*) FROM test.test_dimension_values
-        WHERE procedure_name = '[tests].[test.set_registration_scope@fc_context]' AND parameter_name = '@retained' AND value = '7') <> 2
+        WHERE procedure_name = '$testSchemaQuoted.[test.set_registration_scope@fc_context]' AND parameter_name = '@retained' AND value = '7') <> 2
     THROW 51099, 'Optional package upgrade lost the scope self-test or saved registrations.', 1;
+"@
+    $null = Invoke-InstallationSql "ALTER TABLE test.test_dimension_values ADD [$annotationName] varchar(20) NULL;"
+    $annotationOwned = $true
+    $quotedInstaller = $installer.Replace("'", "''")
+    $null = Invoke-InstallationSql @"
+UPDATE test.test_dimension_values SET [$annotationName] = 'keep';
+SELECT COUNT_BIG(*) AS row_count INTO #annotated_domain_count FROM test.test_dimension_values;
+GO
+$installer
+GO
+IF (SELECT COUNT_BIG(*) FROM test.test_dimension_values) <> (SELECT row_count FROM #annotated_domain_count)
+    OR EXISTS (SELECT 1 FROM test.test_dimension_values WHERE [$annotationName] IS DISTINCT FROM 'keep')
+    THROW 51099, 'Successful reinstall lost saved domain metadata.', 1;
+ALTER TABLE test.test_dimension_values ADD CONSTRAINT [$annotationConstraint]
+    CHECK (NOT (procedure_name LIKE '%replicate@install[_]%' AND value = 'N''a'''));
+DECLARE @caught int = 0;
+BEGIN TRY
+    EXEC(N'$quotedInstaller');
+END TRY
+BEGIN CATCH
+    SET @caught = ERROR_NUMBER();
+END CATCH;
+IF @caught <> 547 OR (SELECT COUNT_BIG(*) FROM test.test_dimension_values) <> (SELECT row_count FROM #annotated_domain_count)
+    OR EXISTS (SELECT 1 FROM test.test_dimension_values WHERE [$annotationName] IS DISTINCT FROM 'keep')
+    OR EXISTS (SELECT 1 FROM sys.procedures WHERE name LIKE 'replicate@install[_]%')
+    THROW 51099, 'Failing reinstall lost metadata or leaked owned verification objects.', 1;
+ALTER TABLE test.test_dimension_values DROP CONSTRAINT [$annotationConstraint];
+ALTER TABLE test.test_dimension_values DROP COLUMN [$annotationName];
+"@
+    $annotationOwned = $false
+    $null = Invoke-InstallationSql @"
 EXEC(N'CREATE PROC test.set_scope @scope nvarchar(max) AS RETURN;');
 EXEC(N'CREATE PROC test.reset AS RETURN;');
 EXEC(N'CREATE FUNCTION test.is_float_equals(@expected float, @actual float, @tolerance float)
@@ -328,6 +451,12 @@ EXEC(N'CREATE PROC [tests].[test.set_scope@fc_context] AS RETURN;');
 EXEC(N'CREATE PROC test.assert_schema AS RETURN;');
 EXEC(N'CREATE PROC test.assert_schema_equals AS RETURN;');
 EXEC(N'CREATE PROC [tests].[test.assert_schema_equals] AS RETURN;');
+EXEC(N'CREATE FUNCTION test.normalize_json(@value nvarchar(max)) RETURNS nvarchar(max) AS BEGIN RETURN @value; END;');
+EXEC(N'CREATE FUNCTION test.normalize_number(@value nvarchar(max)) RETURNS nvarchar(max) AS BEGIN RETURN @value; END;');
+EXEC(N'CREATE FUNCTION test.openjson_compare_value(@value nvarchar(max)) RETURNS bit AS BEGIN RETURN 1; END;');
+EXEC(N'CREATE PROC [tests].[test.normalize_json@fc_normalization] AS RETURN;');
+EXEC(N'CREATE PROC [tests].[test.normalize_json@fc_numbers] AS RETURN;');
+EXEC(N'CREATE PROC [tests].[test.normalize_number@fc_numbers] AS RETURN;');
 "@
 
     # Act
@@ -349,12 +478,16 @@ IF EXISTS (
         N'set_registration_scope', N'vector', N'dimension', N'clear_registrations', N'clear_all_registrations', N'run',
         N'throw_error', N'fail', N'format_message', N'is_json_equal', N'is_equal',
         N'is_equals', N'is_float_equal', N'is_null', N'is_not_null', N'test_procedures', N'test',
-        N'set_scope', N'reset', N'is_float_equals', N'assert_schema', N'assert_schema_equals'))
+        N'set_scope', N'reset', N'is_float_equals', N'assert_schema', N'assert_schema_equals',
+        N'normalize_json', N'normalize_number', N'openjson_compare_value'))
     THROW 51099, 'Uninstall retained a public framework module.', 1;
-IF OBJECT_ID(N'[tests].[test.set_scope@fc_context]') IS NOT NULL
-    OR OBJECT_ID(N'[tests].[test.set_registration_scope@fc_context]') IS NOT NULL
-    OR OBJECT_ID(N'[tests].[test.assert_schema_equals]') IS NOT NULL
-    OR OBJECT_ID(N'[tests].[test.assert_query_schemas_equal]') IS NOT NULL
+IF OBJECT_ID(N'$testSchemaQuoted.[test.set_scope@fc_context]') IS NOT NULL
+    OR OBJECT_ID(N'$testSchemaQuoted.[test.set_registration_scope@fc_context]') IS NOT NULL
+    OR OBJECT_ID(N'$testSchemaQuoted.[test.assert_schema_equals]') IS NOT NULL
+    OR OBJECT_ID(N'$testSchemaQuoted.[test.assert_query_schemas_equal]') IS NOT NULL
+    OR OBJECT_ID(N'$testSchemaQuoted.[test.normalize_json@fc_normalization]') IS NOT NULL
+    OR OBJECT_ID(N'$testSchemaQuoted.[test.normalize_json@fc_numbers]') IS NOT NULL
+    OR OBJECT_ID(N'$testSchemaQuoted.[test.normalize_number@fc_numbers]') IS NOT NULL
     THROW 51099, 'Uninstall retained an old or new scope self-test.', 1;
 IF OBJECT_ID(N'[$schema].[probe]', N'P') IS NULL OR SCHEMA_ID(N'tests') IS NULL
     OR SCHEMA_ID(N'test') IS NULL
@@ -379,14 +512,22 @@ PRINT 'PASS: repeated uninstall preserved user objects and both registries.';
     Write-Output 'Installation checks passed: transaction guards, API/package upgrades, idempotent uninstall and registry/user-data preservation.'
 }
 finally {
+    if ($annotationOwned) {
+        $null = Invoke-InstallationSql @"
+IF OBJECT_ID(N'test.[$annotationConstraint]', N'C') IS NOT NULL
+    ALTER TABLE test.test_dimension_values DROP CONSTRAINT [$annotationConstraint];
+IF COL_LENGTH(N'test.test_dimension_values', N'$annotationName') IS NOT NULL
+    ALTER TABLE test.test_dimension_values DROP COLUMN [$annotationName];
+"@
+    }
     if ($upgradeOwned) {
         $null = Invoke-InstallationSql @"
 DELETE test.test_vectors WHERE procedure_name IN
-    ('[tests].[test.set_scope@fc_context]', '[tests].[test.set_registration_scope@fc_context]',
-     '[tests].[test.assert_schema_equals]', '[tests].[test.assert_query_schemas_equal]');
+    ('$testSchemaQuoted.[test.set_scope@fc_context]', '$testSchemaQuoted.[test.set_registration_scope@fc_context]',
+     '$testSchemaQuoted.[test.assert_schema_equals]', '$testSchemaQuoted.[test.assert_query_schemas_equal]');
 DELETE test.test_dimension_values WHERE procedure_name IN
-    ('[tests].[test.set_scope@fc_context]', '[tests].[test.set_registration_scope@fc_context]',
-     '[tests].[test.assert_schema_equals]', '[tests].[test.assert_query_schemas_equal]');
+    ('$testSchemaQuoted.[test.set_scope@fc_context]', '$testSchemaQuoted.[test.set_registration_scope@fc_context]',
+     '$testSchemaQuoted.[test.assert_schema_equals]', '$testSchemaQuoted.[test.assert_query_schemas_equal]');
 "@
     }
     if ($restoreFramework) {

@@ -150,7 +150,7 @@ EXEC test.assert_query_schemas_equal N'Matching projections',
 
 ## Query data: SQL Server only
 
-This helper uses scalar `FOR JSON` capture, which is not a validated Warehouse path.
+This helper uses SQL Server scalar `FOR JSON` capture and explicitly rejects Warehouse.
 Use the table example for stored-table comparison; do not replace a data assertion
 with schema equality. Add explicit ORDER BY when result order matters.
 
@@ -161,6 +161,26 @@ with schema equality. Add explicit ORDER BY when result order matters.
 EXEC test.assert_resultset_equals N'ABS result data',
     N'SELECT CAST(7 AS int) AS magnitude',
     N'SELECT ABS(-7) AS magnitude';
+```
+
+Serialized JSON keys must match exactly, even in a case-insensitive database.
+This is not SQL projection identity: dotted columns and a JSON_QUERY object can
+produce the same JSON. Add `assert_query_schemas_equal` when column count/names/types
+must match, or `assert_schema_signature` for an independent expected schema.
+
+- `assert_resultset_equals` rejects `id` versus `ID`; scalar text equality is not used.
+- `fail_no_error` rejects a missing exception, and `assert_error` verifies the mismatch.
+
+```sql
+BEGIN TRY
+    EXEC test.assert_resultset_equals N'Output aliases',
+        N'SELECT 1 AS id', N'SELECT 1 AS ID';
+    EXEC test.fail_no_error;
+END TRY
+BEGIN CATCH
+    EXEC test.assert_error N'Case-only aliases must fail',
+        70001, N'%Unit-test fail: Output aliases%', 1;
+END CATCH;
 ```
 
 ## When no dedicated assertion exists

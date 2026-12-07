@@ -29,6 +29,9 @@ IF OBJECT_ID(N'tempdb..#test_vectors') IS NOT NULL
 	THROW 51090, 'Vector fixture collision; use a clean disposable test database/session.', 1;
 
 DECLARE @previous_scope sql_variant, @current_scope sql_variant;
+IF EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID(N'test.test_vectors')
+    AND name NOT IN (N'procedure_name', N'parameters'))
+    THROW 51090, 'Vector regression requires an unextended registry in an owned disposable database; no data was changed.', 1;
 SELECT @previous_scope = SESSION_CONTEXT(N'ttest:vectors:scope');
 DECLARE @global_table_id int = OBJECT_ID(N'[test].[test_vectors]', N'U');
 DECLARE @original_vectors nvarchar(max);
@@ -304,7 +307,9 @@ BEGIN TRY
 	END;
 
 	-- Arrange
-	SET @parameters = NCHAR(9) + NCHAR(10) + NCHAR(13);
+	SET @parameters = NCHAR(0) + NCHAR(9) + NCHAR(10) + NCHAR(11) + NCHAR(12) + NCHAR(13)
+		+ NCHAR(133) + NCHAR(160) + NCHAR(8203) + NCHAR(12288);
+	DECLARE @registered_before bigint = (SELECT COUNT_BIG(*) FROM test.test_vectors);
 	SET @code = 0;
 
 	-- Act
@@ -312,7 +317,8 @@ BEGIN TRY
 	BEGIN CATCH SET @code = ERROR_NUMBER(); END CATCH;
 
 	-- Assert
-	IF @code <> 70000 THROW 51091, 'Whitespace-only vector was accepted.', 1;
+	IF @code <> 70000 OR (SELECT COUNT_BIG(*) FROM test.test_vectors) <> @registered_before
+		THROW 51091, 'Whitespace-only vector was accepted or changed registrations.', 1;
 
 	-- Arrange
 	SET @parameters = REPLICATE(CONVERT(nvarchar(max), N'x'), 5000);
@@ -324,6 +330,14 @@ BEGIN TRY
 
 	-- Assert
 	IF @code <> 70000 THROW 51091, 'Oversized scope was truncated before validation.', 1;
+	EXEC test.clear_registrations N'[tests].[test.run@vt_vector]';
+	DELETE #vt_exec;
+	SET @parameters = N'7, N' + NCHAR(39) + NCHAR(39);
+	EXEC test.vector N'[tests].[test.run@vt_vector]', @parameters;
+	EXEC test.run @test_names = N'[tests].[test.run@vt_vector]', @log_proc_name = N'test.vt_logger';
+	IF (SELECT COUNT(*) FROM #vt_exec WHERE number = 7 AND DATALENGTH(text) = 0) <> 1
+		OR (SELECT COUNT(*) FROM #vt_exec) <> 1
+		THROW 51091, 'An explicit empty SQL string was rejected or changed.', 1;
 	INSERT #vt_report VALUES ('scope and registration validation', 'PASS');
 
 	-- Arrange

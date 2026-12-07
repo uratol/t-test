@@ -23,6 +23,9 @@ IF OBJECT_ID(N'[test].[test_dimension_values]', N'U') IS NOT NULL
 
 DECLARE @previous_scope sql_variant, @current_scope sql_variant,
 	@original_vectors nvarchar(max);
+IF EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID(N'test.test_vectors')
+    AND name NOT IN (N'procedure_name', N'parameters'))
+    THROW 51090, 'Dimension regression requires an unextended registry in an owned disposable database; no data was changed.', 1;
 SELECT @previous_scope = SESSION_CONTEXT(N'ttest:vectors:scope');
 SELECT @original_vectors = CONCAT(N'[', STRING_AGG(CONVERT(nvarchar(max),
 	JSON_OBJECT('procedure_name': CONVERT(nvarchar(max), procedure_name),

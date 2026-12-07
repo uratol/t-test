@@ -11,6 +11,12 @@ IF OBJECT_ID(N'tempdb..#test_vectors') IS NOT NULL
 DECLARE @signature nvarchar(max), @formatted nvarchar(max),
     @previous_scope sql_variant = SESSION_CONTEXT(N'ttest:vectors:scope'),
     @reset_errors int = 0;
+DECLARE @power_name nvarchar(517) =
+        QUOTENAME(OBJECT_SCHEMA_NAME(OBJECT_ID(N'[tests].[power@vectors]'))) + N'.'
+        + QUOTENAME(OBJECT_NAME(OBJECT_ID(N'[tests].[power@vectors]'))),
+    @replicate_name nvarchar(517) =
+        QUOTENAME(OBJECT_SCHEMA_NAME(OBJECT_ID(N'[tests].[replicate@dimensions]'))) + N'.'
+        + QUOTENAME(OBJECT_NAME(OBJECT_ID(N'[tests].[replicate@dimensions]')));
 DECLARE @alias_cases TABLE (
     left_value nvarchar(max), right_value nvarchar(max), expected bit, actual bit
 );
@@ -26,6 +32,7 @@ INSERT @parameters VALUES
     (N'run', 10, N'@after_each_sql', N'nvarchar', -1, 0),
     (N'run', 11, N'@before_all_sql', N'nvarchar', -1, 0),
     (N'run', 12, N'@after_all_sql', N'nvarchar', -1, 0),
+    (N'run', 13, N'@registration_scope', N'nvarchar', -1, 0),
     (N'vector', 2, N'@arguments_sql', N'nvarchar', -1, 0),
     (N'dimension', 3, N'@values_json', N'nvarchar', -1, 0),
     (N'assert_schema_signature', 2, N'@expected_schema_signature', N'nvarchar', -1, 0),
@@ -146,6 +153,25 @@ BEGIN TRY
             THROW 51091, 'API check failed: named registration/runner arguments changed invocation behavior.', 1;
 
     -- Arrange
+    DELETE #api_callbacks;
+
+    -- Act
+    EXEC test.run @test_names=N'[tests].[replicate@dimensions]',
+        @registration_scope=N'global', @before_each_sql=N'INSERT #api_callbacks VALUES(1);';
+
+    -- Assert
+    IF (SELECT COUNT(*) FROM #api_callbacks) <> 1
+        OR CONVERT(nvarchar(4000),SESSION_CONTEXT(N'ttest:vectors:scope')) <> N'session'
+        THROW 51091, 'Run scope override must bypass session cases without changing connection scope.', 1;
+    BEGIN TRY
+        EXEC test.run @test_names=N'[tests].[replicate@dimensions]', @registration_scope=N'global ';
+        THROW 51091, 'Padded scope override was accepted.', 1;
+    END TRY
+    BEGIN CATCH
+        IF ERROR_NUMBER() <> 70000 THROW;
+    END CATCH;
+
+    -- Arrange
         EXEC test.vector N'[tests].[power@vectors]', N'2,3,8';
         EXEC test.dimension N'[tests].[power@vectors]', N'@base', N'[2]';
 
@@ -184,10 +210,10 @@ BEGIN TRY
     EXEC test.clear_registrations @test_name = N'[tests].[replicate@dimensions]';
 
     -- Assert
-    IF EXISTS (SELECT 1 FROM #test_vectors WHERE procedure_name = N'[tests].[replicate@dimensions]')
-        OR EXISTS (SELECT 1 FROM #test_dimension_values WHERE procedure_name = N'[tests].[replicate@dimensions]')
-        OR (SELECT COUNT(*) FROM #test_vectors WHERE procedure_name = N'[tests].[power@vectors]') <> 1
-        OR (SELECT COUNT(*) FROM #test_dimension_values WHERE procedure_name = N'[tests].[power@vectors]') <> 1
+    IF EXISTS (SELECT 1 FROM #test_vectors WHERE procedure_name = @replicate_name)
+        OR EXISTS (SELECT 1 FROM #test_dimension_values WHERE procedure_name = @replicate_name)
+        OR (SELECT COUNT(*) FROM #test_vectors WHERE procedure_name = @power_name) <> 1
+        OR (SELECT COUNT(*) FROM #test_dimension_values WHERE procedure_name = @power_name) <> 1
         OR CONVERT(nvarchar(7), SESSION_CONTEXT(N'ttest:vectors:scope')) IS DISTINCT FROM N'session'
         THROW 51091, 'API check failed: targeted cleanup changed scope or unrelated registrations.', 1;
 

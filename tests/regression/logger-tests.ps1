@@ -11,6 +11,7 @@ $builder['Integrated Security'] = $true
 $builder['Encrypt'] = $true
 $builder['TrustServerCertificate'] = $true
 $builder['Connect Timeout'] = 10
+$builder['Pooling'] = $false
 $connection = [System.Data.SqlClient.SqlConnection]::new($builder.ConnectionString)
 $messages = [System.Collections.Generic.List[string]]::new()
 $connection.add_InfoMessage({
@@ -80,6 +81,160 @@ EXEC test.log @message = N'Loaded %1: %2', @severity = N'info',
 
     # Assert
     Assert-Messages 'formatting and metadata tail' $actual @("INFO: Loaded 7: quoted 'text' [ 0  rows] (SP: [test].[log])")
+
+    # Arrange
+    $sql = "EXEC test.log @message = N'%1|%2|%3|%4';"
+
+    # Act
+    $actual = @(Read-Log $sql)
+
+    # Assert
+    Assert-Messages 'unsupplied placeholders stay literal' $actual @('DEBUG: %1|%2|%3|%4')
+
+    # Arrange
+    $sql = "EXEC test.log @message = N'%1|%2|%3|%4', @p1_str = N'a';"
+
+    # Act
+    $actual = @(Read-Log $sql)
+
+    # Assert
+    Assert-Messages 'partially supplied string placeholders' $actual @('DEBUG: a|%2|%3|%4')
+
+    # Arrange
+    $sql = "EXEC test.log @message = N'%1|%2', @p1_str = NULL;"
+
+    # Act
+    $actual = @(Read-Log $sql)
+
+    # Assert
+    Assert-Messages 'explicit NULL string replacement' $actual @('DEBUG: <null>|%2')
+
+    # Arrange
+    $sql = "EXEC test.log @message = N'%1|%2', @p1 = 7, @p1_str = N'ignored';"
+
+    # Act
+    $actual = @(Read-Log $sql)
+
+    # Assert
+    Assert-Messages 'variant replacement takes precedence' $actual @('DEBUG: 7|%2')
+
+    # Arrange
+    $sql = "EXEC test.log @message = N'%1|', @p1_str = N'!unassigned ';"
+
+    # Act
+    $actual = @(Read-Log $sql)
+
+    # Assert
+    Assert-Messages 'padded string marker is a supplied value' $actual @('DEBUG: !unassigned |')
+
+    # Arrange
+    $sql = "EXEC test.log @message = N'%1|', @p1 = N'!unassigned ';"
+
+    # Act
+    $actual = @(Read-Log $sql)
+
+    # Assert
+    Assert-Messages 'padded variant marker is a supplied value' $actual @('DEBUG: !unassigned |')
+
+    # Arrange
+    $sql = "EXEC test.log @message = N'%1|', @p1_str = N'!UNASSIGNED';"
+
+    # Act
+    $actual = @(Read-Log $sql)
+
+    # Assert
+    Assert-Messages 'marker case remains literal' $actual @('DEBUG: !UNASSIGNED|')
+
+    # Arrange
+    $sql = "EXEC test.log @message = N'%1|', @p1_str = N'[unassigned] ';"
+
+    # Act
+    $actual = @(Read-Log $sql)
+
+    # Assert
+    Assert-Messages 'padded formatter marker remains literal' $actual @('DEBUG: [unassigned] |')
+
+    # Arrange
+    $sql = @'
+DECLARE @marker sql_variant = CONVERT(sql_variant, N'!unassigned' COLLATE Japanese_XJIS_100_CI_AS);
+EXEC test.log @message = N'%1|', @p1 = @marker, @p1_str = N'fallback';
+'@
+
+    # Act
+    $actual = @(Read-Log $sql)
+
+    # Assert
+    Assert-Messages 'variant marker ignores collation metadata' $actual @('DEBUG: fallback|')
+
+    # Arrange
+    $sql = @'
+DECLARE @marker sql_variant = CONVERT(sql_variant, N'[unassigned]' COLLATE Japanese_XJIS_100_CI_AS);
+DECLARE @formatted nvarchar(max) = test.format_message(N'%1|', @marker, DEFAULT, DEFAULT, DEFAULT);
+EXEC test.log @message = @formatted;
+'@
+
+    # Act
+    $actual = @(Read-Log $sql)
+
+    # Assert
+    Assert-Messages 'formatter marker ignores collation metadata' $actual @('DEBUG: %1|')
+
+    # Arrange
+    $sql = @'
+EXEC test.log @message = N'%1|%2|%3|%4',
+    @p1_str = N'[unassigned]', @p2 = N'[unassigned]', @p2_str = N'ignored',
+    @p3_str = N'[unassigned]', @p4 = N'[unassigned]', @p4_str = N'ignored';
+'@
+
+    # Act
+    $actual = @(Read-Log $sql)
+
+    # Assert
+    Assert-Messages 'formatter markers are assigned logger values' $actual @('DEBUG: [unassigned]|[unassigned]|[unassigned]|[unassigned]')
+
+    # Arrange
+    $literalToken = [string][char]65285 + [char]65297
+    $sql = @'
+DECLARE @formatted nvarchar(max) =
+    test.format_message(NCHAR(65285) + NCHAR(65297) + N'|%1', N'X', DEFAULT, DEFAULT, DEFAULT);
+EXEC test.log @message = @formatted;
+'@
+
+    # Act
+    $actual = @(Read-Log $sql)
+
+    # Assert
+    Assert-Messages 'formatter substitutes only ASCII tokens' $actual @("DEBUG: $literalToken|X")
+
+    # Arrange
+    $sql = @'
+DECLARE @message nvarchar(max) = NCHAR(65285) + NCHAR(65297) + N'|%1';
+EXEC test.log @message = @message, @p1 = N'X';
+'@
+
+    # Act
+    $actual = @(Read-Log $sql)
+
+    # Assert
+    Assert-Messages 'logger substitutes only ASCII tokens' $actual @("DEBUG: $literalToken|X")
+
+    # Arrange
+    $sql = @'
+DECLARE @message nvarchar(max) = N'VAT 5' + NCHAR(65285);
+BEGIN TRY
+    EXEC test.throw @message;
+END TRY
+BEGIN CATCH
+    SET @message = ERROR_MESSAGE();
+    EXEC test.log @message = @message;
+END CATCH;
+'@
+
+    # Act
+    $actual = @(Read-Log $sql)
+
+    # Assert
+    Assert-Messages 'throw preserves fullwidth percent' $actual @('DEBUG: VAT 5' + [char]65285)
 
     # Arrange
     $sql = 'EXEC test.log @message = @message, @data = @data;'

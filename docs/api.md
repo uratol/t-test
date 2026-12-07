@@ -20,6 +20,9 @@ For naming, private-helper grouping, suites, selectors and custom output, see
 On SQL Server, installation, registration, reset and test runs require `ROWCOUNT 0`.
 If changed, issue `SET ROWCOUNT 0` directly in the calling batch beforehand.
 Do not issue `SET ROWCOUNT` on Fabric Warehouse; it is unsupported.
+Run the complete installer as one server batch, outside caller transactions and
+with native implicit transactions OFF. Its nested compilation batches normalize
+module SET options without changing caller settings.
 
 All `assert_*` helpers are stored procedures: success returns without a result grid;
 failure raises error 70001 with a `Unit-test fail:` marker. Value assertions delegate
@@ -361,7 +364,8 @@ EXEC test.assert_not_null N'Empty bytes are not NULL', 0x;
 
 Checks `ERROR_NUMBER()`, `ERROR_MESSAGE()` and `ERROR_STATE()` inside CATCH.
 NULL or DEFAULT skips an individual filter, but a genuine caught error is still
-required. The message filter uses SQL LIKE, not literal equality.
+required. The message filter uses SQL LIKE, not literal equality, and must not
+exceed 8,000 bytes (4,000 UTF-16 code units); larger filters raise assertion 70001.
 Calls outside CATCH and the `fail_no_error` sentinel are rejected.
 The sentinel is specifically error 70001, state 1, with the exact message
 `Unit-test fail: <<No error>>`; that fragment inside another error is not a sentinel.
@@ -396,18 +400,31 @@ to match literal LIKE wildcard characters. There is no `is_error` predicate.
 
 Executes two trusted SELECT strings separately, appends
 `FOR JSON PATH, INCLUDE_NULL_VALUES`, then compares the results with
-`test.assert_equals`. It compares returned data, not SQL text, and emits no result
-grid on success. Native query errors propagate.
+`test.is_json_equal` directly. It compares returned data, not SQL text, and emits no
+result grid on success. Serialized JSON property names use exact identity, including case and
+trailing spaces, without the scalar comparator's SQL text shortcut. Values retain
+the JSON comparator's SQL collation rules at the top level; nested objects/arrays
+(including dotted alias segments) are byte-exact raw JSON. Two empty captures compare as `[]`.
+Native query errors propagate.
+This compares serialized data, not SQL projection metadata: two dotted columns
+can serialize identically to one JSON_QUERY column. Pair it with a schema assertion
+when column count/names/types are part of the requirement.
+Mismatch diagnostics budget previews and byte lengths for both results, including
+long tails; they do not dump an unbounded expected result ahead of the actual one.
 
 Use matching output column names and explicit ORDER BY clauses when order matters.
 Inputs must be non-empty, single SELECT statements without CTEs, top-level set
-operators or existing FOR JSON clauses; one trailing semicolon is accepted.
+operators or existing FOR JSON clauses; one trailing ASCII semicolon is accepted.
+The delimiter may precede trailing comments; quoted text/identifiers and nested
+block comments are preserved. Schema helpers also accept a leading delimiter after comments.
+SQL-whitespace-only inputs, including control characters and Unicode spaces, are rejected.
 Wrap UNION/EXCEPT/INTERSECT in a derived table. Dynamic SQL cannot access
 caller local variables. This is not a read-only SQL validator.
 
-The scalar `FOR JSON` capture is SQL Server behavior, not a validated Fabric
-Warehouse path: Warehouse documentation disallows `FOR JSON` in subqueries.
-Use schema assertions for metadata-only checks; they do not have this restriction.
+The scalar `FOR JSON` capture is SQL Server-only; this API explicitly rejects
+Fabric Warehouse because `FOR JSON` in subqueries is unsupported there.
+Use `assert_equals_table` over persistent tables/views for Warehouse data comparisons,
+and schema assertions when metadata must also match.
 
 **Syntax**
 
@@ -452,6 +469,8 @@ Schema-qualify referenced objects, for example `FROM dbo.Customer`, not
 than a caller's query. Unqualified object dependencies raise assertion error 70001;
 CTE names and derived-table aliases do not require schema qualification.
 Native query/permission errors propagate; a schema mismatch raises error 70001.
+Cleanup failures do not replace the primary error. If an unrelated error leaves
+a caller transaction uncommittable, roll it back to remove transactional probe DDL.
 
 ```sql
 EXEC test.assert_query_schemas_equal
@@ -547,7 +566,8 @@ test.is_float_equal(@expected float, @actual float, @tolerance float) RETURNS bi
 Returns 1 within the inclusive absolute tolerance, otherwise 0. Both NULL values
 match only when tolerance is valid; one NULL does not match. Negative or NULL
 tolerance returns 0, not an assertion error. Opposite-sign comparisons avoid
-overflow when subtracting extreme FLOAT values.
+overflow when subtracting extreme FLOAT values. Same-sign comparisons check both
+equivalent boundaries so rounded subtraction cannot admit an out-of-tolerance pair.
 
 ### test.is_null
 
@@ -569,8 +589,11 @@ Returns 1 for a non-NULL value, otherwise 0.
 
 Returns bit 1 when shallow JSON objects or ordered arrays match, otherwise 0.
 Property order is ignored; row order, property names, JSON types and values matter.
-Numeric spellings such as `1` and `1.0` differ. Nested JSON is compared as raw text,
-not recursively normalized; string values follow SQL comparison rules.
+Property keys use exact byte length and binary content, including trailing spaces
+and U+0000. Top-level string values retain SQL collation and trailing-space comparison rules.
+Numeric spellings are byte-exact: `1`/`1.0` and `1e0`/`1E0` differ. Nested objects/arrays are compared
+as byte-exact raw JSON text, including nested keys, string case and property order;
+they are not recursively normalized. Dotted query aliases become nested objects.
 
 Both inputs must be valid JSON objects or both must be arrays. Invalid JSON, NULL
 or an object/array mismatch returns 0. Intended result rows have unique column names
@@ -619,7 +642,8 @@ SELECT @signature; -- [id] int
 Replaces `%1` through `%4` sequentially and returns the formatted text. A NULL
 parameter becomes `<null>`; DEFAULT leaves its placeholder unchanged. A NULL
 message returns NULL. Each replacement is converted to at most 4,000 characters.
-Convert dates and binary values to the desired text format explicitly.
+Convert dates and binary values to the desired text format explicitly. Tokens are
+literal ASCII: fullwidth percent signs or digits are not substituted.
 
 **Syntax**
 
@@ -714,6 +738,8 @@ reported separately; a failing run ultimately raises error 70000.
 Run outside an explicit transaction. The runner does not automatically wrap each
 test in a transaction; failed tests and callbacks roll back open transactions.
 On SQL Server, implicit transactions must also be OFF; the runner rejects this mode without changing it.
+Explicit-transaction rejection preserves pending caller writes, committability and
+the caller's XACT_ABORT setting, including when caught by an outer TRY/CATCH.
 See README for inherited session settings and Fabric-specific execution notes.
 
 **Syntax**
@@ -731,7 +757,8 @@ EXEC test.run
     @exclude_tested_object_schemas = NULL, -- nvarchar(max), excluded tested-object schemas
     @after_each_sql = NULL,     -- nvarchar(max), cleanup after each attempted case
     @before_all_sql = NULL,     -- nvarchar(max), setup once for this run
-    @after_all_sql = NULL;      -- nvarchar(max), cleanup once for this run
+    @after_all_sql = NULL,      -- nvarchar(max), cleanup once for this run
+    @registration_scope = NULL; -- nvarchar(max), NULL inherits scope; explicit global/session overrides this run only
 ```
 
 `@test_schemas` selects the schemas containing test procedures. With neither schemas nor
@@ -744,6 +771,9 @@ Excluded name patterns that match nothing are ignored.
 counterpart is `@exclude_tested_object_schemas`. They occupy positions eight and nine,
 preserving the first seven parameter positions. The three new hooks occupy positions
 ten through twelve; the existing `@before_each_sql` remains at position six.
+Position thirteen selects registration storage for this run without changing
+SESSION_CONTEXT. NULL retains the connection's current scope; explicit values must
+be exactly `global` or `session`. Warehouse accepts only `global`.
 
 The former `@schemas`/`@exclude_schemas` names are now
 `@test_schemas`/`@exclude_test_schemas` for container selection. For the original
@@ -872,7 +902,8 @@ EXEC test.vector
 
 Use schema-qualified names of discovered tests in the current database; database/server
 qualification is rejected. Accepted names are stored in canonical quoted form.
-NULL or whitespace-only argument text is rejected. SQL literal text `NULL` and
+NULL or SQL-whitespace-only argument text (including controls and Unicode spaces)
+is rejected. SQL literal text `NULL` and
 `N''` are valid arguments. Use Unicode literals inside the argument list when needed.
 The text is test code, not safe input from untrusted callers.
 The SQL text and resolved test name must round-trip through UTF-8; invalid Unicode is rejected.
@@ -977,8 +1008,10 @@ store before redefining it. Duplicate array elements are retained.
 
 An unavailable table warns and skips registration, with suggested DDL, just like
 `test.vector`. Native INSERT errors propagate without leaving a partial domain.
-Installation verifies `replicate@dimensions` with global domains on both engines,
-then restores saved domains and drops the dimension table only if verification created it.
+Installation verifies `replicate@dimensions` through an owned wrapper with global
+domains on both engines, then removes only the wrapper and its registrations.
+Saved domains, including extra metadata, are not deleted. The dimension table is
+dropped only if verification created it.
 
 The runner materializes each procedure's dimension product before executing its
 cases. Keep domains small: BIGINT overflow checks are not a resource budget, and
@@ -1048,6 +1081,15 @@ EXEC test.log
 Use `%1` through `%4` placeholders. The corresponding `@pN_str` is used when
 `@pN` is unassigned; replacements still have a 4,000-character limit. Use `@data`
 for longer text.
+If both arguments are unassigned, `%N` stays literal instead of exposing the
+internal marker. Explicit NULL becomes `<null>`; an assigned `@pN` takes precedence.
+Only the exact reserved marker is unassigned: different case, trailing spaces or
+extra characters are explicit values. `test.format_message` likewise recognizes
+only its exact `[unassigned]` marker.
+Marker identity is converted text length/bytes, independent of `sql_variant`
+collation metadata.
+The formatter's `[unassigned]` string is an ordinary assigned value in `test.log`.
+Only literal ASCII `%1` through `%4` are tokens; fullwidth lookalikes stay literal.
 
 **Example**
 
@@ -1124,6 +1166,9 @@ parsed columns as `test.test`, plus `test_proc_schema_name` and `test_proc_id`, 
 visible stored procedures. Discovery alone does not classify an application procedure as
 a test: default execution still selects only `tests`; other containers require an explicit
 schema or name/pattern selection. Only select schemas that contain test procedures.
+Only literal ASCII `.` and `@` delimiters split names; fullwidth lookalikes are
+identifier characters. Registered full names preserve catalog spelling, even when
+SQL identifier resolution is case-insensitive.
 
 `tested_object_main_schema_name` normally equals `tested_object_schema_name`.
 For the literal target schema `private`, it instead uses

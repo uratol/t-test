@@ -78,6 +78,8 @@ CREATE DATABASE [$database];
     Write-Output "Created isolated database: $database"
     $null = Invoke-RegressionSql (Get-Content -Raw (Join-Path $repo 'install.sql')) 'Installation and tests complete\.'
     & (Join-Path $PSScriptRoot 'installation-tests.ps1') -Server $Server -Database $database
+    & (Join-Path $PSScriptRoot 'installation-cancellation-tests.ps1') -Server $Server -Database $database
+    & (Join-Path $PSScriptRoot 'deployment-prerequisite-tests.ps1') -Server $Server -Database $database
 
     if ($ObjectCoverage) {
         $null = Invoke-RegressionSql @"
@@ -95,9 +97,10 @@ DECLARE @create nvarchar(max) = N'CREATE EVENT SESSION [$coverageSession] ON SER
 ADD EVENT sqlserver.module_start (
     SET collect_statement = (0)
     WHERE (source_database_id = (' + CONVERT(nvarchar(10), DB_ID()) + N') AND (' + @objects + N')))
+-- Stable names avoid allocation-dependent object-ID hash collisions.
 ADD TARGET package0.histogram (
     SET filtering_event_name = N''sqlserver.module_start'',
-        source_type = (0), source = N''object_id'', slots = (16384))
+        source_type = (0), source = N''object_name'', slots = (16384))
 WITH (MAX_MEMORY = 4096 KB, MAX_DISPATCH_LATENCY = 1 SECONDS, STARTUP_STATE = OFF);';
 EXEC sys.sp_executesql @create;
 "@
@@ -130,8 +133,8 @@ ALTER EVENT SESSION [$coverageSession] ON SERVER STATE = START;
     Write-Output 'PASS: API signatures, named arguments and compatibility alias.'
 
     $assertions = Get-Content -Raw (Join-Path $PSScriptRoot 'assertion-tests.sql')
-    $null = Invoke-RegressionSql $assertions 'ASSERTION_PASS: 149 cases'
-    Write-Output 'PASS: 149 assertion contracts and probe cleanup.'
+    $null = Invoke-RegressionSql $assertions 'ASSERTION_PASS: 184 cases'
+    Write-Output 'PASS: 184 assertion contracts and probe cleanup.'
     $null = Invoke-RegressionSql -TargetDatabase master -Sql @"
 IF DB_ID(N'$collationDatabase') IS NOT NULL
     THROW 51090, 'Refusing to reuse the width-collation database.', 1;
@@ -139,13 +142,47 @@ CREATE DATABASE [$collationDatabase] COLLATE Japanese_XJIS_100_CI_AS;
 "@
     $collationOwned = $true
     Write-Output "Created width-collation database: $collationDatabase"
+    $null = Invoke-RegressionSql -TargetDatabase $collationDatabase -Sql 'CREATE SCHEMA [Tests] AUTHORIZATION dbo;'
     $null = Invoke-RegressionSql -TargetDatabase $collationDatabase `
         -Sql (Get-Content -Raw (Join-Path $repo 'install.sql')) -Expected 'Installation and tests complete\.'
-    $null = Invoke-RegressionSql -TargetDatabase $collationDatabase -Sql $assertions -Expected 'ASSERTION_PASS: 149 cases'
+    & (Join-Path $PSScriptRoot 'installation-tests.ps1') -Server $Server -Database $collationDatabase
+    $null = Invoke-RegressionSql -TargetDatabase $collationDatabase -Sql @'
+CREATE TABLE test.test_dimension_values (
+    procedure_name varchar(2048) COLLATE Latin1_General_100_BIN2_UTF8 NOT NULL,
+    parameter_name varchar(512) COLLATE Latin1_General_100_BIN2_UTF8 NOT NULL,
+    value varchar(max) COLLATE Latin1_General_100_BIN2_UTF8 NOT NULL);
+INSERT test.test_dimension_values VALUES
+    ('[Tests].[replicate@dimensions]', '@number', '7'),
+    ('[Tests].[replicate@dimensions]', '@number', '7');
+'@
+    $null = Invoke-RegressionSql -TargetDatabase $collationDatabase `
+        -Sql (Get-Content -Raw (Join-Path $repo 'install.sql')) -Expected 'Installation and tests complete\.'
+    $null = Invoke-RegressionSql -TargetDatabase $collationDatabase -Sql @'
+IF (SELECT COUNT(*) FROM test.test_vectors WHERE procedure_name = '[Tests].[power@vectors]') <> 4
+    OR (SELECT COUNT(*) FROM test.test_dimension_values
+        WHERE procedure_name = '[Tests].[replicate@dimensions]' AND parameter_name = '@number' AND value = '7') <> 2
+    OR (SELECT COUNT(*) FROM test.test_dimension_values) <> 2
+    THROW 51090, 'Mixed-case reinstall duplicated vectors or changed saved domains.', 1;
+EXEC test.clear_registrations N'[Tests].[replicate@dimensions]';
+'@
+    $frameworkInstaller = Get-Content -Raw (Join-Path $PSScriptRoot 'install-framework-coverage-tests.sql')
+    $null = Invoke-RegressionSql -TargetDatabase $collationDatabase -Sql $frameworkInstaller
+    $null = Invoke-RegressionSql -TargetDatabase $collationDatabase -Sql $frameworkInstaller
+    $null = Invoke-RegressionSql -TargetDatabase $collationDatabase -Sql @'
+IF (SELECT COUNT(*) FROM test.test_vectors) <> 10
+    THROW 51090, 'Mixed-case framework reinstall duplicated standard vectors.', 1;
+'@
+    $null = Invoke-RegressionSql -TargetDatabase $collationDatabase -Sql $assertions -Expected 'ASSERTION_PASS: 184 cases'
+    & (Join-Path $PSScriptRoot 'logger-tests.ps1') -Server $Server -Database $collationDatabase
+    $null = Invoke-RegressionSql -TargetDatabase $collationDatabase `
+        -Sql (Get-Content -Raw (Join-Path $PSScriptRoot 'api-tests.sql')) -Expected 'API_PASS:'
+    $null = Invoke-RegressionSql -TargetDatabase $collationDatabase `
+        -Sql (Get-Content -Raw (Join-Path $PSScriptRoot 'run-framework-coverage-tests.sql')) `
+        -Expected 'PASSED\s+49\s+0\s+0' -DuplicateErrors
     $null = Invoke-RegressionSql -TargetDatabase master -Sql "DROP DATABASE [$collationDatabase];"
     $collationOwned = $false
     Write-Output "Dropped width-collation database: $collationDatabase"
-    Write-Output 'PASS: 149 assertion contracts under width-insensitive Japanese collation.'
+    Write-Output 'PASS: 184 width-insensitive assertion contracts, mixed-case installation/reinstallation and framework checks.'
     & (Join-Path $PSScriptRoot 'logger-tests.ps1') -Server $Server -Database $database
     $null = Invoke-RegressionSql (Get-Content -Raw (Join-Path $PSScriptRoot 'run-framework-coverage-tests.sql')) `
         'PASSED\s+49\s+0\s+0' -DuplicateErrors
@@ -155,6 +192,23 @@ CREATE DATABASE [$collationDatabase] COLLATE Japanese_XJIS_100_CI_AS;
     $null = Invoke-RegressionSql (Get-Content -Raw (Join-Path $PSScriptRoot 'dimension-tests.sql')) 'PASSED\s+29\s+0'
     Write-Output 'PASS: 29 dimension scenario groups.'
     & (Join-Path $PSScriptRoot 'runner-tests.ps1') -Server $Server -Database $database
+    $null = Invoke-RegressionSql @"
+CREATE TABLE dbo.regression_constraint_parent (
+    id int NOT NULL CONSTRAINT regression_parent_pk PRIMARY KEY);
+CREATE TABLE dbo.regression_constraint_child (
+    id int NOT NULL CONSTRAINT regression_child_pk PRIMARY KEY,
+    parent_id int NOT NULL CONSTRAINT regression_child_fk REFERENCES dbo.regression_constraint_parent(id),
+    value int NOT NULL CONSTRAINT regression_child_default DEFAULT (1),
+    CONSTRAINT regression_child_check CHECK (value > 0));
+INSERT dbo.regression_constraint_parent VALUES (1);
+INSERT dbo.regression_constraint_child (id, parent_id) VALUES (1, 1);
+IF (SELECT COUNT(*) FROM sys.key_constraints WHERE parent_object_id IN
+        (OBJECT_ID(N'dbo.regression_constraint_parent'), OBJECT_ID(N'dbo.regression_constraint_child'))) <> 2
+    OR (SELECT COUNT(*) FROM sys.foreign_keys WHERE parent_object_id = OBJECT_ID(N'dbo.regression_constraint_child')) <> 1
+    OR (SELECT COUNT(*) FROM sys.check_constraints WHERE parent_object_id = OBJECT_ID(N'dbo.regression_constraint_child')) <> 1
+    OR (SELECT COUNT(*) FROM sys.default_constraints WHERE parent_object_id = OBJECT_ID(N'dbo.regression_constraint_child')) <> 1
+    THROW 51091, 'Owned constraint catalog fixtures are incomplete.', 1;
+"@
     $null = Invoke-RegressionSql (Get-Content -Raw (Join-Path $repo 'tests\samples\catalog\run-compare-resultset-tests.sql')) `
         'Succeded: 13, failed: 0, errors: 0'
     $null = Invoke-RegressionSql (Get-Content -Raw (Join-Path $repo 'tests\samples\stdev\run-stdev-tests.sql')) `
@@ -186,10 +240,11 @@ SELECT QUOTENAME(SCHEMA_NAME(module.schema_id)) + N'.' + QUOTENAME(module.name),
     module.type, COALESCE(hit.calls, 0)
 FROM sys.objects module
 LEFT JOIN (
-    SELECT slot.value('(value/text())[1]', 'int') AS object_id,
+    SELECT slot.value('(value/text())[1]', 'nvarchar(128)') AS name,
         slot.value('@count', 'bigint') AS calls
     FROM @histogram.nodes('/HistogramTarget/Slot') slots(slot)
-) hit ON hit.object_id = module.object_id
+) hit ON DATALENGTH(hit.name) = DATALENGTH(module.name)
+    AND CONVERT(varbinary(max), hit.name) = CONVERT(varbinary(max), module.name)
 WHERE module.schema_id = SCHEMA_ID(N'test') AND module.type IN ('FN', 'P');
 
 SELECT name, type, calls FROM @coverage ORDER BY type, name;
@@ -267,7 +322,7 @@ END CATCH;
                     } elseif ($target -in @('test.is_equals', 'test.clear_registrations', 'test.clear_all_registrations', 'test.run')) {
                         $null = Invoke-RegressionSql (Get-Content -Raw (Join-Path $PSScriptRoot 'api-tests.sql')) 'API_PASS:'
                     } else {
-                        $null = Invoke-RegressionSql $mutationAssertions 'ASSERTION_PASS: 149 cases'
+                        $null = Invoke-RegressionSql $mutationAssertions 'ASSERTION_PASS: 184 cases'
                     }
                 }
                 catch {
@@ -284,7 +339,7 @@ END CATCH;
                 }
             }
         }
-        $null = Invoke-RegressionSql $assertions 'ASSERTION_PASS: 149 cases'
+        $null = Invoke-RegressionSql $assertions 'ASSERTION_PASS: 184 cases'
         & (Join-Path $PSScriptRoot 'logger-tests.ps1') -Server $Server -Database $database | Out-Null
         $null = Invoke-RegressionSql (Get-Content -Raw (Join-Path $PSScriptRoot 'api-tests.sql')) 'API_PASS:'
         Write-Output 'PASS: 16/16 selected mutants detected; original modules restored and rechecked.'

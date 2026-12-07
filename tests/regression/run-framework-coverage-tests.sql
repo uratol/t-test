@@ -8,9 +8,9 @@ SET NOCOUNT ON;
 -- A failed preflight must also block fixture creation/cleanup in later GO batches.
 DROP TABLE IF EXISTS #fc_run;
 DROP TABLE IF EXISTS #fc_owned;
-CREATE TABLE #fc_run (ready bit, positive_tests nvarchar(max));
+CREATE TABLE #fc_run (ready bit, positive_tests nvarchar(max), expected_procs int, expected_cases int);
 CREATE TABLE #fc_owned (name nvarchar(512));
-INSERT #fc_run VALUES (0, NULL);
+INSERT #fc_run VALUES (0, NULL, 33, 41);
 IF @@TRANCOUNT > 0
 	THROW 51090, 'Run the coverage script outside a transaction.', 1;
 IF OBJECT_ID(N'test.run', N'P') IS NULL OR OBJECT_ID(N'test.is_equal', N'FN') IS NULL
@@ -27,6 +27,7 @@ SELECT TOP (1) @collision = name
 FROM (VALUES
 	(N'[test].[fc_observer]'), (N'[test].[fc_fixture]'),
 	(N'[tests].[test.run@fc_fixture_a]'), (N'[tests].[test.run@fc_fixture_b]'),
+	(N'[tests].[test.run@fc_fixture_missing]'),
 	(N'[tests].[tests.test.throw@fc_fixture_other_schema]'),
 	(N'[tests].[private.test.run@fc_fixture_private]'),
 	(N'[tests].[test.run@fc_fixture_f1]'), (N'[tests].[test.run@fc_fixture_f2]'),
@@ -131,6 +132,21 @@ DECLARE @positive_names nvarchar(max) = N'[
     @missing_required nvarchar(max), @required_message nvarchar(2048),
     @required_index int = 0, @required_name nvarchar(512),
     @required_parameters nvarchar(max);
+IF CAST(SERVERPROPERTY('EngineEdition') AS int) = 11
+BEGIN
+    SELECT @positive_names = CONCAT(N'[',STRING_AGG(CONVERT(nvarchar(max),
+        N'"' + STRING_ESCAPE(value,'json') + N'"'),N','),N']')
+    FROM OPENJSON(@positive_names)
+    WHERE PARSENAME(value,1) NOT IN (N'data_types@basic',N'test.assert_resultset_equals');
+    UPDATE #fc_run SET expected_procs=31, expected_cases=39;
+END;
+DECLARE @expected_positive int=(SELECT expected_procs FROM #fc_run), @inventory_message nvarchar(2048);
+IF (SELECT COUNT(*) FROM OPENJSON(@positive_names)) <> @expected_positive
+    OR (SELECT COUNT(DISTINCT OBJECT_ID(value, N'P')) FROM OPENJSON(@positive_names)) <> @expected_positive
+BEGIN
+    SET @inventory_message=CONCAT(N'Positive coverage requires ',@expected_positive,N' distinct installed procedures.');
+    THROW 51090,@inventory_message,1;
+END;
 SELECT @missing_required = STRING_AGG(CONVERT(nvarchar(max), value), N', ')
 FROM OPENJSON(@positive_names)
 WHERE OBJECT_ID(value, N'P') IS NULL;
@@ -145,6 +161,8 @@ BEGIN
     SELECT @required_name = procedure_name, @required_parameters = parameters
     FROM OPENJSON(@required_vectors, CONCAT('$[', @required_index, ']'))
     WITH (procedure_name nvarchar(512), parameters nvarchar(max));
+    SET @required_name = (SELECT test_proc_full_name FROM test.test_procedures
+        WHERE test_proc_id = OBJECT_ID(@required_name, N'P'));
     IF NOT EXISTS (
         SELECT 1 FROM [test].[test_vectors]
         WHERE CONVERT(nvarchar(max), procedure_name) COLLATE Latin1_General_100_BIN2
@@ -276,9 +294,8 @@ IF @engine_edition <> 11
 -- Assert
 SELECT @summary = message FROM #fc_audit WHERE kind = 'log' AND severity = 'Info';
 INSERT #fc_report VALUES ('positive unit tests and bundled tests',
-	IIF(@code = 0 AND @summary = CONCAT(@positive_count, ' procedures selected. Planned cases: ',
-		@positive_count + 8, ', executed cases: ', @positive_count + 8, '. Succeded: ',
-		@positive_count + 8, ', failed: 0, errors: 0'), 'PASS', 'FAIL'),
+	IIF(@code = 0 AND @summary = (SELECT CONCAT(expected_procs,N' procedures selected. Planned cases: ',expected_cases,
+        N', executed cases: ',expected_cases,N'. Succeded: ',expected_cases,N', failed: 0, errors: 0') FROM #fc_run), 'PASS', 'FAIL'),
 	CONVERT(varchar(8000), COALESCE(@error, @summary, N'No successful runner summary')));
 
 DECLARE @map nvarchar(max) = N'[
@@ -416,7 +433,7 @@ BEGIN
 	TRUNCATE TABLE #fc_audit;
 	TRUNCATE TABLE #fc_probe;
 	UPDATE #fc_control SET require_before = @callback, logger_failure = @logger;
-	SET @before_each_sql = IIF(@callback = 1, N'INSERT #fc_audit(kind) VALUES (''before'');', NULL);
+	SET @before_each_sql = IIF(@callback = 1, N'INSERT #fc_audit(kind) VALUES (''before''),(''setup-extra''),(''setup-extra'');', NULL);
 	IF @callback_error = 1 SET @before_each_sql = N'THROW 51016, ''fc intentional callback error'', 1;';
 	IF @callback_transaction = 1 SET @before_each_sql =
 		N'BEGIN TRAN; INSERT #fc_probe VALUES (1); THROW 51016, ''fc intentional callback error'', 1;';
@@ -481,7 +498,7 @@ BEGIN
 	IF EXISTS (SELECT 1 FROM #fc_audit WHERE kind = 'log' AND severity = 'Info'
 		AND (proc_id IS NULL OR proc_id <> @run_id)) SET @ok = 0;
 	IF @callback = 1 AND EXISTS (SELECT 1 FROM #fc_audit WHERE kind = 'log' AND severity = 'debug'
-		AND (proc_id IS NULL OR proc_id <> @run_id OR row_count IS NULL OR row_count <> 1)) SET @ok = 0;
+		AND (proc_id IS NULL OR proc_id <> @run_id OR row_count IS NOT NULL)) SET @ok = 0;
 	IF @expected_code = 70000
 	BEGIN
 		IF CAST(SERVERPROPERTY('EngineEdition') AS int) = 11

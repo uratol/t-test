@@ -4,18 +4,20 @@
 IF OBJECT_ID(N'test.run', N'P') IS NULL
     OR OBJECT_ID(N'test.set_registration_scope', N'P') IS NULL
     OR OBJECT_ID(N'test.vector', N'P') IS NULL
+    OR OBJECT_ID(N'test.clear_registrations', N'P') IS NULL
     OR OBJECT_ID(N'select_star.test', N'P') IS NULL
     OR OBJECT_ID(N'select_star.test_data', N'P') IS NULL
     THROW 51090, 'Install T-TEST and SELECT-star test definitions before running.', 1;
 
-GO
-
 -- Reset only the two shared tests, then declare their 34 global vectors.
-EXEC test.set_registration_scope @scope = N'global';
-EXEC test.clear_registrations @test_name = N'[select_star].[test]';
-EXEC test.clear_registrations @test_name = N'[select_star].[test_data]';
-GO
-
+BEGIN TRY
+    EXEC test.set_registration_scope @scope = N'global';
+    EXEC test.clear_registrations @test_name = N'[select_star].[test]';
+    EXEC test.clear_registrations @test_name = N'[select_star].[test_data]';
+END TRY
+BEGIN CATCH
+    THROW;
+END CATCH;
 -- Declare each vector through the framework API.
 -- Double quotes delimit the argument list; quotes inside SQL values are doubled.
 SET QUOTED_IDENTIFIER OFF;
@@ -263,5 +265,4 @@ EXEC test.vector @test_name = '[select_star].[test_data]',
         '* REPLACE (-object_id AS object_id)'";
 
 SET QUOTED_IDENTIFIER ON;
-GO
 EXEC test.run @test_schemas = N'select_star';

@@ -35,19 +35,53 @@ CREATE OR ALTER PROCEDURE select_star.test_data
 AS
 BEGIN
     SET NOCOUNT ON;
-    DECLARE @expected_query nvarchar(max), @actual_query nvarchar(max);
+    DECLARE @expected_query nvarchar(max), @actual_query nvarchar(max),
+        @expected_view nvarchar(517) = N'[select_star].' + QUOTENAME(N'_data_expected_' + REPLACE(CONVERT(nvarchar(36), NEWID()), N'-', N'')),
+        @actual_view nvarchar(517) = N'[select_star].' + QUOTENAME(N'_data_actual_' + REPLACE(CONVERT(nvarchar(36), NEWID()), N'-', N'')),
+        @sql nvarchar(max), @expected_owned bit = 0, @actual_owned bit = 0;
 
+    BEGIN TRY
     -- Arrange
     SET @expected_query = CONCAT(N'SELECT ', @expected_columns,
         N' FROM sys.objects WHERE object_id = OBJECT_ID(''test.run'');');
+    SET @sql = N'CREATE VIEW ' + @expected_view + N' AS ' + @expected_query;
+    EXEC sys.sp_executesql @sql;
+    SET @expected_owned = 1;
 
     -- Act
     SET @actual_query = CONCAT(N'SELECT ', @star_expression,
         N' FROM sys.objects WHERE object_id = OBJECT_ID(''test.run'');');
+    SET @sql = N'CREATE VIEW ' + @actual_view + N' AS ' + @actual_query;
+    EXEC sys.sp_executesql @sql;
+    SET @actual_owned = 1;
 
     -- Assert
     EXEC test.assert_query_schemas_equal @case_name, @expected_query, @actual_query;
-    EXEC test.assert_resultset_equals @case_name, @expected_query, @actual_query;
+    EXEC test.assert_equals_table @case_name, @expected_view, @actual_view;
+    END TRY
+    BEGIN CATCH
+        IF @expected_owned = 1
+        BEGIN
+            BEGIN TRY
+                SET @sql = N'DROP VIEW ' + @expected_view;
+                EXEC sys.sp_executesql @sql;
+            END TRY
+            BEGIN CATCH
+            END CATCH;
+        END;
+        IF @actual_owned = 1
+        BEGIN
+            BEGIN TRY
+                SET @sql = N'DROP VIEW ' + @actual_view;
+                EXEC sys.sp_executesql @sql;
+            END TRY
+            BEGIN CATCH
+            END CATCH;
+        END;
+        THROW;
+    END CATCH;
+    SET @sql = N'DROP VIEW ' + @expected_view + N', ' + @actual_view;
+    EXEC sys.sp_executesql @sql;
 END;
 GO
 

@@ -32,6 +32,13 @@ IF SCHEMA_ID(N'tests') IS NULL OR OBJECT_ID(N'test.run', N'P') IS NULL
 DECLARE @absolute_tolerance float = 1.0E-12,
 	@relative_tolerance float = 1.0E-10,
 	@expected_test_count int = 27;
+IF CAST(SERVERPROPERTY('EngineEdition') AS int) <> 11
+BEGIN TRY
+    EXEC sys.sp_executesql N'DECLARE @probe int; SELECT @probe=value FROM GENERATE_SERIES(1,1,1);';
+END TRY
+BEGIN CATCH
+    THROW 51090, 'STDEV requires GENERATE_SERIES (normally database compatibility 160+); no definitions were changed.', 1;
+END CATCH;
 
 DROP TABLE IF EXISTS #stvrv_references;
 DROP TABLE IF EXISTS #stvrv_cases;

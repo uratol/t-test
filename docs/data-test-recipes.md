@@ -215,7 +215,10 @@ EXEC [tests].[abs@recipe_data_magnitude] @input = -7, @expected = 7;
 ```
 
 Vector arguments are trusted SQL, not JSON or a safe user-input transport. They may
-contain expressions, NULL, DEFAULT, positional arguments, or named arguments.
+use T-SQL `EXEC` argument syntax: literals, NULL, DEFAULT, positional arguments,
+or named arguments. Function calls and arithmetic expressions are not valid in
+those positions. Compute them before registration and serialize their resulting
+literals, or compute them inside the test procedure.
 Never feed untrusted input into registration. The procedure receives SQL-converted
 values; conversion errors before its body cannot be caught by its internal CATCH.
 

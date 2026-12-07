@@ -215,6 +215,8 @@ Run this complete SQL Server-only example in one fresh connection to a dedicated
 test database. It refuses existing caller stores or a procedure with the demo name.
 Expected: **five PASS cases** (two vectors plus three one-parameter domain cases).
 The expected values are a literal lookup, not a second call to `ABS`.
+The guard and all mutations stay in one server batch, even for clients that
+continue after errors; nested compilation creates the procedure.
 
 - Create both temporary stores in the outer calling batch; `test.vector` and
   `test.dimension` register only this connection's cases.
@@ -226,8 +228,9 @@ IF OBJECT_ID(N'tempdb..#test_vectors') IS NOT NULL
     OR OBJECT_ID(N'tempdb..#test_dimension_values') IS NOT NULL
     OR OBJECT_ID(N'[tests].[abs@recipe_session]') IS NOT NULL
     THROW 51090, 'Use a fresh connection and unused session demo name.', 1;
-GO
-CREATE PROCEDURE [tests].[abs@recipe_session] @input int
+DECLARE @procedure_owned bit = 0, @vectors_owned bit = 0, @dimensions_owned bit = 0;
+BEGIN TRY
+EXEC(N'CREATE PROCEDURE [tests].[abs@recipe_session] @input int
 AS
 BEGIN
     SET NOCOUNT ON;
@@ -240,19 +243,20 @@ BEGIN
     SET @actual = ABS(@input);
 
     -- Assert
-    EXEC test.assert_equals N'ABS must match the independent lookup', @expected, @actual;
-END;
-GO
-BEGIN TRY
+    EXEC test.assert_equals N''ABS must match the independent lookup'', @expected, @actual;
+END;');
+    SET @procedure_owned = 1;
     CREATE TABLE #test_vectors (
         procedure_name varchar(2048) COLLATE Latin1_General_100_BIN2_UTF8 NOT NULL,
         parameters varchar(max) COLLATE Latin1_General_100_BIN2_UTF8 NOT NULL
     );
+    SET @vectors_owned = 1;
     CREATE TABLE #test_dimension_values (
         procedure_name varchar(2048) COLLATE Latin1_General_100_BIN2_UTF8 NOT NULL,
         parameter_name varchar(512) COLLATE Latin1_General_100_BIN2_UTF8 NOT NULL,
         value varchar(max) COLLATE Latin1_General_100_BIN2_UTF8 NOT NULL
     );
+    SET @dimensions_owned = 1;
     EXEC test.set_registration_scope @scope = N'session';
     EXEC test.vector N'[tests].[abs@recipe_session]', N'-7';
     EXEC test.vector N'[tests].[abs@recipe_session]', N'9';
@@ -261,8 +265,9 @@ BEGIN TRY
 END TRY
 BEGIN CATCH
     EXEC test.set_registration_scope @scope = N'global';
-    DROP TABLE IF EXISTS #test_vectors, #test_dimension_values;
-    DROP PROCEDURE [tests].[abs@recipe_session];
+    IF @vectors_owned = 1 DROP TABLE #test_vectors;
+    IF @dimensions_owned = 1 DROP TABLE #test_dimension_values;
+    IF @procedure_owned = 1 DROP PROCEDURE [tests].[abs@recipe_session];
     THROW;
 END CATCH;
 EXEC test.set_registration_scope @scope = N'global';
@@ -279,6 +284,8 @@ in a dedicated demo database. It uses a persistent fixture table on both SQL Ser
 and Fabric Warehouse; it does not depend on dynamic-hook #temp visibility.
 Expected: one PASS, then a deliberately failed partial setup whose cleanup empties
 the table. All demo objects are removed before returning.
+The single guarded batch tracks ownership before cleanup. Its uppercase check
+uses exact bytes, not the database's potentially case-insensitive text equality.
 
 - `before_each` inserts the case input; `after_each` deletes it even when setup
   raises an error. Suite hooks assert that no fixture rows leak between runs.
@@ -289,10 +296,13 @@ the table. All demo objects are removed before returning.
 IF SCHEMA_ID(N'runner_fixture') IS NOT NULL
     OR OBJECT_ID(N'[tests].[fixture@recipe_hooks]') IS NOT NULL
     THROW 51090, 'Use unused fixture schema and procedure names.', 1;
+DECLARE @schema_owned bit = 0, @table_owned bit = 0, @procedure_owned bit = 0;
+BEGIN TRY
 EXEC(N'CREATE SCHEMA runner_fixture AUTHORIZATION dbo;');
+SET @schema_owned = 1;
 CREATE TABLE runner_fixture.Cases (value varchar(20) NOT NULL);
-GO
-CREATE PROCEDURE [tests].[fixture@recipe_hooks]
+SET @table_owned = 1;
+EXEC(N'CREATE PROCEDURE [tests].[fixture@recipe_hooks]
 AS
 BEGIN
     SET NOCOUNT ON;
@@ -306,11 +316,12 @@ BEGIN
     SELECT @actual = UPPER(value) FROM runner_fixture.Cases;
 
     -- Assert
-    EXEC test.assert_equals N'Exactly one case input', 1, @rows;
-    EXEC test.assert_equals N'Uppercase case input', 'READY', @actual;
-END;
-GO
-BEGIN TRY
+    EXEC test.assert_equals N''Exactly one case input'', 1, @rows;
+    DECLARE @exact bit = IIF(DATALENGTH(@actual) = 5
+        AND CONVERT(varbinary(max), @actual) = 0x5245414459, 1, 0);
+    EXEC test.assert_equals N''Uppercase case input'', 1, @exact;
+END;');
+SET @procedure_owned = 1;
     EXEC test.run @test_names = N'[tests].[fixture@recipe_hooks]',
         @before_all_sql = N'EXEC test.assert_empty_table N''Fixture starts empty'', N''runner_fixture.Cases'';',
         @before_each_sql = N'INSERT runner_fixture.Cases VALUES (''ready'');',
@@ -332,9 +343,9 @@ BEGIN TRY
     EXEC test.assert_empty_table N'No leaked fixture rows', N'runner_fixture.Cases';
 END TRY
 BEGIN CATCH
-    DROP PROCEDURE [tests].[fixture@recipe_hooks];
-    DROP TABLE runner_fixture.Cases;
-    DROP SCHEMA runner_fixture;
+    IF @procedure_owned = 1 DROP PROCEDURE [tests].[fixture@recipe_hooks];
+    IF @table_owned = 1 DROP TABLE runner_fixture.Cases;
+    IF @schema_owned = 1 DROP SCHEMA runner_fixture;
     THROW;
 END CATCH;
 DROP PROCEDURE [tests].[fixture@recipe_hooks];

@@ -6,17 +6,24 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 
-function Invoke-CheckSql([string] $Sql, [string] $Expected = '', [int] $ExpectedError = 0) {
+function Invoke-CheckSql([string] $Sql, [string] $Expected = '', [int] $ExpectedError = 0,
+    [string] $ExpectedSource = '', [switch] $ContinueOnError) {
     $file = [System.IO.Path]::GetTempFileName()
     try {
         [System.IO.File]::WriteAllText($file, $Sql)
-        $output = & sqlcmd -S $Server -d $Database -E -C -l 10 -b -i $file 2>&1
+        $sqlcmdArguments = @('-S', $Server, '-d', $Database, '-E', '-C', '-l', '10')
+        if (-not $ContinueOnError) { $sqlcmdArguments += '-b' }
+        $sqlcmdArguments += @('-i', $file)
+        $output = & sqlcmd @sqlcmdArguments 2>&1
         $text = $output -join "`n"
         $wrongExit = if ($ExpectedError) {
-            $LASTEXITCODE -eq 0 -or $text -notmatch "(?m)^Msg $ExpectedError," -or
+            (-not $ContinueOnError -and $LASTEXITCODE -eq 0) -or $text -notmatch "(?m)^Msg $ExpectedError," -or
                 $text -match "(?m)^Msg (?!$ExpectedError,)\d+,"
         } else { $LASTEXITCODE -ne 0 }
-        if ($wrongExit -or ($Expected -and $text -notmatch $Expected)) {
+        $completions = [regex]::Matches($text, 'Completed exec source=(static|explicit|dimension)\b')
+        $wrongSource = $ExpectedSource -and ($completions.Count -ne 1 -or
+            $completions[0].Groups[1].Value -ne $ExpectedSource)
+        if ($wrongExit -or $wrongSource -or ($Expected -and $text -notmatch $Expected)) {
             throw ($output | Select-Object -Last 20 | Out-String)
         }
     }
@@ -359,6 +366,29 @@ EXEC test.run @test_names=$vectorTarget, $hookArguments,
         @('v0','after_each','v0','after_each','after_all') 50000 '%Duplicate test result%'
     Assert-Lifecycle "EXEC test.run @test_names=N'[$schema].[missing@case]', $hookArguments;" `
         @('before_all','before_each','after_each','after_all') 50000 '%Test name cannot be NULL%'
+    foreach ($xactAbort in @('OFF', 'ON')) {
+        Invoke-CheckSql @"
+CREATE TABLE #runner_caller_write (value int);
+SET XACT_ABORT $xactAbort;
+DECLARE @original_abort int = @@OPTIONS & 16384, @caught int = 0;
+BEGIN TRAN;
+INSERT #runner_caller_write VALUES (42);
+BEGIN TRY
+    EXEC test.run @test_names=N'[tests].[test.assert_null]';
+END TRY
+BEGIN CATCH
+    SET @caught = ERROR_NUMBER();
+END CATCH;
+DECLARE @preserved bit = IIF(@caught = 70000 AND XACT_STATE() = 1 AND @@TRANCOUNT = 1
+    AND (@@OPTIONS & 16384) = @original_abort
+    AND EXISTS (SELECT 1 FROM #runner_caller_write WHERE value = 42), 1, 0);
+IF @preserved = 1 COMMIT;
+ELSE IF @@TRANCOUNT > 0 ROLLBACK;
+IF @preserved = 0 THROW 51099, 'Runner transaction guard damaged the caller write or session options.', 1;
+IF NOT EXISTS (SELECT 1 FROM #runner_caller_write WHERE value = 42)
+    THROW 51099, 'Caller write was not committable after runner rejection.', 1;
+"@
+    }
     $loggerDocs = Get-Content -Raw (Join-Path $PSScriptRoot '..\..\docs\runner-recipes.md')
     $loggerRecipe = Read-RecipeSql $loggerDocs 'Replace the logger'
     Invoke-CheckSql ($loggerRecipe.Replace('test_output', $failureSchema)) `
@@ -378,7 +408,10 @@ EXEC test.run @test_names=$vectorTarget, $hookArguments,
                     '(?s)Unexpected exception: .*prefix Unit-test fail: ordinary conversion.*Succeded: 0, failed: 0, errors: 1'
                 }
                 $target = "[$failureSchema].[classification@case]"
-                Invoke-CheckSql @"
+                $defaultMode = if ($source -eq 'static') { $mode } else { 'unregistered' }
+                $completionSource = if ($source -eq 'vector') { 'explicit' }
+                    elseif ($source -eq 'dimension') { 'dimension' } else { '' }
+                $classificationSql = @"
 -- Arrange
 CREATE TABLE #test_vectors (
     procedure_name varchar(2048) COLLATE Latin1_General_100_BIN2_UTF8 NOT NULL,
@@ -389,11 +422,11 @@ CREATE TABLE #test_dimension_values (
     value varchar(max) COLLATE Latin1_General_100_BIN2_UTF8 NOT NULL);
 EXEC test.set_registration_scope N'session';
 DECLARE @target nvarchar(517) = $(Sql-Literal $target), @caught int = 0;
-EXEC(N'ALTER PROC $target @mode nvarchar(16) = N''$mode'' AS
+EXEC(N'ALTER PROC $target @mode nvarchar(16) = N''$defaultMode'' AS
 BEGIN
     DECLARE @value int;
     IF @mode = N''fail'' SET @value = test.fail(N''localized assertion'');
-    ELSE SET @value = CONVERT(int, N''prefix Unit-test fail: ordinary conversion'');
+    ELSE IF @mode = N''conversion'' SET @value = CONVERT(int, N''prefix Unit-test fail: ordinary conversion'');
 END;');
 $registration
 SET LANGUAGE $language;
@@ -409,11 +442,30 @@ END CATCH;
 -- Assert
 IF @caught <> 70000
     THROW 51099, 'Localized classification did not fail the run.', 1;
-"@ $expected
+"@
+                Invoke-CheckSql $classificationSql $expected 0 $completionSource
+                if ($source -ne 'static' -and $language -eq 'us_english' -and $mode -eq 'fail') {
+                    Invoke-CheckSql ($classificationSql.Replace($registration, '')) `
+                        'Localized classification did not fail the run.' 51099
+                }
             }
         }
     }
     Write-Output 'PASS: assertion/error classification in two languages across static, vector and dimension calls.'
+
+    Invoke-CheckSql @"
+EXEC(N'ALTER PROC [$failureSchema].[classification@case] AS
+    EXEC test.assert_like N''Status'', N''%404%'', N''200 OK'';');
+DECLARE @caught int = 0;
+BEGIN TRY
+    EXEC test.run @test_names=N'[$failureSchema].[classification@case]';
+END TRY
+BEGIN CATCH
+    SET @caught = ERROR_NUMBER();
+END CATCH;
+IF @caught <> 70000 THROW 51099, 'The percent-pattern assertion did not fail.', 1;
+"@ '(?m)^ERROR: \[FAIL\][^\r\n]*LIKE pattern <%404%>'
+    Write-Output 'PASS: static failure log preserves unsupplied percent placeholders.'
 
     $sessionName = "abs@session_$id"
     $sessionRecipe = (Read-RecipeSql $loggerDocs 'Choose global or session registrations').Replace(
@@ -449,14 +501,133 @@ IF EXISTS (
 IF SCHEMA_ID(N'$hookSchema') IS NOT NULL OR OBJECT_ID(N'[tests].[$hookName]') IS NOT NULL
     THROW 51099, 'Hook recipe leaked its owned schema or procedure.', 1;
 "@) 'Succeded: 1, failed: 0, errors: 0'
+    Invoke-CheckSql ($hookRecipe.Replace('UPPER(value)', 'value')) 'Uppercase case input' 70000
     Write-Output 'PASS: fixture documentation recipe including partial setup failure and cleanup.'
+
+    Invoke-CheckSql @"
+CREATE TABLE #recipe_collision (value int);
+EXEC(N'CREATE PROC [tests].[$sessionName] AS INSERT #recipe_collision VALUES (1);');
+SELECT OBJECT_DEFINITION(OBJECT_ID(N'[tests].[$sessionName]')) AS definition INTO #recipe_definition;
+GO
+$sessionRecipe
+GO
+IF OBJECT_ID(N'[tests].[$sessionName]', N'P') IS NULL OR EXISTS (SELECT 1 FROM #recipe_collision)
+    OR CONVERT(varbinary(max), OBJECT_DEFINITION(OBJECT_ID(N'[tests].[$sessionName]')))
+        IS DISTINCT FROM (SELECT CONVERT(varbinary(max), definition) FROM #recipe_definition)
+    THROW 51099, 'Session collision changed or executed the caller procedure.', 1;
+DROP PROC [tests].[$sessionName];
+PRINT 'SESSION_COLLISION_PRESERVED';
+"@ 'SESSION_COLLISION_PRESERVED' 51090 -ContinueOnError
+    Invoke-CheckSql @"
+EXEC(N'CREATE SCHEMA [$hookSchema] AUTHORIZATION dbo;');
+CREATE TABLE [$hookSchema].Cases (value varchar(20));
+INSERT [$hookSchema].Cases VALUES ('keep');
+EXEC(N'CREATE PROC [tests].[$hookName] AS RETURN;');
+SELECT OBJECT_DEFINITION(OBJECT_ID(N'[tests].[$hookName]')) AS definition INTO #recipe_definition;
+GO
+$hookRecipe
+GO
+IF OBJECT_ID(N'[$hookSchema].Cases', N'U') IS NULL
+    OR (SELECT COUNT(*) FROM [$hookSchema].Cases WHERE value = 'keep') <> 1
+    OR CONVERT(varbinary(max), OBJECT_DEFINITION(OBJECT_ID(N'[tests].[$hookName]')))
+        IS DISTINCT FROM (SELECT CONVERT(varbinary(max), definition) FROM #recipe_definition)
+    THROW 51099, 'Hook collision changed caller objects.', 1;
+DROP PROC [tests].[$hookName];
+DROP TABLE [$hookSchema].Cases;
+DROP SCHEMA [$hookSchema];
+PRINT 'HOOK_COLLISION_PRESERVED';
+"@ 'HOOK_COLLISION_PRESERVED' 51090 -ContinueOnError
+
+    $starGuardSchema = "star_guard_$id"
+    $starGuard = (Get-Content -Raw (Join-Path $PSScriptRoot '..\samples\select-star\run-select-star-tests.sql')).Replace(
+        'select_star', $starGuardSchema)
+    Invoke-CheckSql @"
+EXEC(N'CREATE SCHEMA [$starGuardSchema] AUTHORIZATION dbo;');
+EXEC(N'CREATE PROC [$starGuardSchema].[test] AS RETURN;');
+EXEC test.vector N'[$starGuardSchema].[test]', N'11';
+GO
+$starGuard
+GO
+IF (SELECT COUNT(*) FROM test.test_vectors WHERE procedure_name = '[$starGuardSchema].[test]' AND parameters = '11') <> 1
+    THROW 51099, 'Rejected SELECT-star runner changed saved registrations.', 1;
+EXEC test.clear_registrations N'[$starGuardSchema].[test]';
+DROP PROC [$starGuardSchema].[test];
+DROP SCHEMA [$starGuardSchema];
+PRINT 'STAR_COLLISION_PRESERVED';
+"@ 'STAR_COLLISION_PRESERVED' 51090 -ContinueOnError
+    foreach ($suite in @('vector-tests.sql', 'dimension-tests.sql')) {
+        $registryGuard = Get-Content -Raw (Join-Path $PSScriptRoot $suite)
+        Invoke-CheckSql @"
+ALTER TABLE test.test_vectors ADD regression_annotation varchar(20) NULL;
+GO
+UPDATE test.test_vectors SET regression_annotation = 'keep';
+GO
+$registryGuard
+GO
+IF EXISTS (SELECT 1 FROM test.test_vectors WHERE regression_annotation IS DISTINCT FROM 'keep')
+    THROW 51099, 'Rejected regression suite lost registry metadata.', 1;
+ALTER TABLE test.test_vectors DROP COLUMN regression_annotation;
+PRINT 'REGISTRY_METADATA_PRESERVED';
+"@ 'REGISTRY_METADATA_PRESERVED' 51090 -ContinueOnError
+    }
+    $coverageGuard = Get-Content -Raw (Join-Path $PSScriptRoot 'run-framework-coverage-tests.sql')
+    Invoke-CheckSql @"
+CREATE TABLE #coverage_collision (value int);
+EXEC(N'CREATE PROC [tests].[test.run@fc_fixture_missing] AS INSERT #coverage_collision VALUES (1);');
+GO
+$coverageGuard
+GO
+IF OBJECT_ID(N'[tests].[test.run@fc_fixture_missing]', N'P') IS NULL
+    OR EXISTS (SELECT 1 FROM #coverage_collision)
+    THROW 51099, 'Coverage missing-selector collision executed or dropped caller code.', 1;
+DROP PROC [tests].[test.run@fc_fixture_missing];
+PRINT 'COVERAGE_COLLISION_PRESERVED';
+"@ 'COVERAGE_COLLISION_PRESERVED' 51090 -ContinueOnError
+    Write-Output 'PASS: continued-client collisions preserve caller fixtures, registrations and extended metadata.'
+    $missingResetGuard = $starGuard.Replace("N'test.clear_registrations'", "N'test.[missing_reset_$id]'")
+    Invoke-CheckSql @"
+EXEC(N'CREATE SCHEMA [$starGuardSchema] AUTHORIZATION dbo;');
+EXEC(N'CREATE PROC [$starGuardSchema].[test] AS RETURN;');
+EXEC(N'CREATE PROC [$starGuardSchema].[test_data] AS RETURN;');
+EXEC test.vector N'[$starGuardSchema].[test]', N'11';
+EXEC test.vector N'[$starGuardSchema].[test_data]', N'22';
+GO
+$missingResetGuard
+GO
+IF (SELECT COUNT(*) FROM test.test_vectors WHERE procedure_name IN
+    ('[$starGuardSchema].[test]', '[$starGuardSchema].[test_data]')) <> 2
+    OR NOT EXISTS (SELECT 1 FROM test.test_vectors WHERE procedure_name = '[$starGuardSchema].[test]' AND parameters = '11')
+    OR NOT EXISTS (SELECT 1 FROM test.test_vectors WHERE procedure_name = '[$starGuardSchema].[test_data]' AND parameters = '22')
+    THROW 51099, 'Unavailable reset API changed saved SELECT-star vectors.', 1;
+EXEC test.clear_registrations N'[$starGuardSchema].[test]';
+EXEC test.clear_registrations N'[$starGuardSchema].[test_data]';
+DROP PROC [$starGuardSchema].[test], [$starGuardSchema].[test_data];
+DROP SCHEMA [$starGuardSchema];
+PRINT 'MISSING_RESET_PRESERVED';
+"@ 'MISSING_RESET_PRESERVED' 51090 -ContinueOnError
 
     $domainDocs = (Get-Content -Raw (Join-Path $PSScriptRoot '..\..\docs\domain-validation-recipes.md')).Replace(
         'dbo.DimCustomer', "$failureSchema.DimCustomer").Replace('[tests].', "[$failureSchema].")
-    $domainSetup = Read-RecipeSql $domainDocs 'Prepare the demo table'
-    # The harness already owns and guards these procedure/schema names.
-    $domainSetup = $domainSetup.Substring($domainSetup.IndexOf('CREATE TABLE'))
+    $domainSetup = @"
+CREATE TABLE [$failureSchema].[DimCustomer] (CustomerID int NOT NULL, CustomerName varchar(100), Email varchar(254));
+INSERT [$failureSchema].[DimCustomer] VALUES
+    (1,'Customer A','customer.a@example.com'), (2,'Customer B','customer.b@example.com'), (3,'Customer C','customer.c@example.com');
+"@
     Invoke-CheckSql $domainSetup
+    Invoke-CheckSql (Read-RecipeSql $domainDocs 'Prepare the demo table') 'Customer A'
+    $domainDemo = (Get-Content -Raw (Join-Path $PSScriptRoot '..\samples\domain\run-domain-demo.sql')).Replace(
+        'dbo.DimCustomer', "$failureSchema.DimCustomer").Replace('[tests].', "[$failureSchema].")
+    Invoke-CheckSql @"
+SELECT COUNT(*) AS rows_before INTO #domain_collision FROM [$failureSchema].[DimCustomer];
+GO
+$domainDemo
+GO
+IF (SELECT COUNT(*) FROM [$failureSchema].[DimCustomer]) <> (SELECT rows_before FROM #domain_collision)
+    OR OBJECT_ID(N'[$failureSchema].[$failureSchema.DimCustomer@email_is_valid]', N'P') IS NULL
+    OR OBJECT_ID(N'[$failureSchema].[$failureSchema.DimCustomer@name_is_unique]', N'P') IS NULL
+    THROW 51099, 'Rejected domain demo changed caller fixtures.', 1;
+PRINT 'DOMAIN_COLLISION_PRESERVED';
+"@ 'DOMAIN_COLLISION_PRESERVED' 51090 -ContinueOnError
     $uniqueRecipe = Read-RecipeSql $domainDocs 'Recipe 2: unique names'
     $domainRecipe = Read-RecipeSql $domainDocs 'Try invalid data safely'
     $emailTarget = "[$failureSchema].[$failureSchema.DimCustomer@email_is_valid]"
